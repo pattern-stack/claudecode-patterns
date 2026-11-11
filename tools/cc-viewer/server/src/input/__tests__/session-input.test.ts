@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { sessionInputFromEnv } from "../index.js";
-import { type DeliverResult, firstMatch, type SessionInput } from "../session-input.js";
+import { type DeliverResult, type SessionInput, firstMatch } from "../session-input.js";
 
 // Omit over each member of the union, not the union as a whole.
 type Result = DeliverResult extends infer T
@@ -55,8 +55,8 @@ describe("firstMatch", () => {
 });
 
 describe("sessionInputFromEnv", () => {
-  test("defaults to herdr, then ghostty", () => {
-    expect(sessionInputFromEnv({}).name).toBe("herdr+ghostty");
+  test("defaults to hc (Herdr 2), then herdr, then ghostty", () => {
+    expect(sessionInputFromEnv({}).name).toBe("hc+herdr+ghostty");
   });
   test("one adapter by name", () => {
     expect(sessionInputFromEnv({ CC_VIEWER_INPUT: "ghostty" }).name).toBe("ghostty");

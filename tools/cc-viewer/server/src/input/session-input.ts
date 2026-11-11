@@ -4,7 +4,8 @@
  * `POST /admin/input/send` (routes/input.ts) is this port's HTTP projection. The chat composer and the voice page
  * both reach a session through it; adapters decide how the text gets there:
  *   - ghostty-bridge (by cwd, or tty) — input/ghostty-bridge.ts
- *   - herdr (by Claude session id)    — input/herdr.ts
+ *   - hc, Herdr 2 (by Claude session id) — input/hc.ts
+ *   - herdr, Herdr 1 (by Claude session id) — input/herdr.ts
  * input/index.ts binds the configured adapters once, at the composition root.
  */
 

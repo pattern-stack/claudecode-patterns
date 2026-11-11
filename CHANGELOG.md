@@ -32,8 +32,10 @@ the key as an `HttpOnly`, `SameSite=Strict` cookie. Scripts and hooks on other m
 
 - **`/admin/input/send` is a port with adapters.** The route the chat box uses was keyed by working directory and
   could only call ghostty-bridge. It now takes an optional `session_id` and tries adapters in order (`CC_VIEWER_INPUT`,
-  default `herdr,ghostty`). The Herdr adapter finds the pane by Claude session id, refuses (423) while Claude waits on an
-  approval or the input box holds a draft, and sends one bracketed paste, so a long message arrives whole.
+  default `hc,herdr,ghostty`). The Herdr 2 adapter (`hc`) finds the terminal whose `claude.session` label is the
+  session id and delivers with `hc send`, which holds for an unfinished draft and refuses (423) a blocked terminal. The
+  Herdr 1 adapter finds the pane by Claude session id, refuses (423) while Claude waits on an approval or the input box
+  holds a draft, and sends one bracketed paste, so a long message arrives whole.
 - **`/voice`** speaks the linked session's final message at the end of each turn (OpenAI text-to-speech, cleaned of
   code and tables) and types your spoken reply back into that session through the same port, prefixed `[voice] `.
   Hands-free opens the mic only when the answer ends with a question; push to talk only while Talk or Space is held.
