@@ -6,9 +6,9 @@ Quick reference checklist for setting up a new Linear team. See [LINEAR_TEAM_SET
 
 ## Pre-Setup Decisions
 
-- [ ] **Project Name**: _________________ (e.g., "DealBrain")
+- [ ] **Project Name**: _________________ (e.g., "Acme")
 - [ ] **Team Key**: _________________ (e.g., "DEAL" - 2-5 uppercase chars)
-- [ ] **Team Name**: _________________ (e.g., "DealBrain Development")
+- [ ] **Team Name**: _________________ (e.g., "Acme Development")
 
 ---
 

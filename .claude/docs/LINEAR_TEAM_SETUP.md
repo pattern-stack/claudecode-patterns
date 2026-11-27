@@ -4,7 +4,7 @@ Complete guide for setting up a new Linear team for autonomous development workf
 
 ## Overview
 
-This guide walks through creating a new Linear team (e.g., "DEAL" for DealBrain) with the full workflow state machine, labels, and tp CLI integration needed for the autonomous development workflow described in BOOTSTRAP-PLAN.md.
+This guide walks through creating a new Linear team (e.g., "DEAL" for an Acme project) with the full workflow state machine, labels, and tp CLI integration needed for the autonomous development workflow described in BOOTSTRAP-PLAN.md.
 
 **Time Required**: ~30 minutes
 **Prerequisites**: Linear workspace admin access, tp CLI installed and authenticated
@@ -19,16 +19,16 @@ Before starting, decide on these key values:
 
 ```bash
 # Project Configuration
-PROJECT_NAME="DealBrain"           # Full project name
+PROJECT_NAME="Acme"                # Full project name
 TEAM_KEY="DEAL"                    # Short uppercase identifier (2-5 chars)
-TEAM_NAME="DealBrain Development"  # Display name in Linear
+TEAM_NAME="Acme Development"  # Display name in Linear
 ```
 
 **Team Key Guidelines:**
 - Short and memorable (2-5 characters)
 - All uppercase
 - Matches your issue IDs (DEAL-1, DEAL-2, etc.)
-- Examples: DEAL, TEMPO, BE, FE, CORE
+- Examples: DEAL, CRM, BE, FE, CORE
 
 ---
 
@@ -38,8 +38,8 @@ TEAM_NAME="DealBrain Development"  # Display name in Linear
 
 ```bash
 # Basic team creation
-tp team create DEAL "DealBrain Development" \
-  --description "DealBrain product development team" \
+tp team create DEAL "Acme Development" \
+  --description "Acme product development team" \
   --cycles \
   --cycle-duration 14 \
   --triage
@@ -47,7 +47,7 @@ tp team create DEAL "DealBrain Development" \
 # Or use a template
 tp team apply-template engineering \
   --key DEAL \
-  --name "DealBrain Development"
+  --name "Acme Development"
 ```
 
 Available templates:
@@ -66,7 +66,7 @@ If you prefer the Web UI:
 
 1. Go to [Linear](https://linear.app) → Settings → Teams → "Create Team"
 2. Configure:
-   - Name: DealBrain Development
+   - Name: Acme Development
    - Key: DEAL
    - Icon & Color: Choose as desired
 3. Copy Team ID from Team Settings
@@ -129,11 +129,11 @@ LINEAR_ORG_ID=your-org-uuid           # Optional, for multi-workspace
 
 # GitHub
 GITHUB_ORG=your-github-org
-GITHUB_REPO=dealbrain
+GITHUB_REPO=acme
 GITHUB_BASE_BRANCH=main
 
 # Project
-PROJECT_NAME=DealBrain
+PROJECT_NAME=Acme
 PROJECT_TEAM_KEY=DEAL
 PROJECT_STACK=fullstack
 
@@ -237,7 +237,7 @@ In Linear Web UI (Settings → Integrations → GitHub):
 1. **Connect GitHub**:
    - Click "Add GitHub integration"
    - Authorize Linear for your GitHub org
-   - Select repository: `your-org/dealbrain`
+   - Select repository: `your-org/acme`
 
 2. **Configure Integration**:
    - ✅ Enable bi-directional sync

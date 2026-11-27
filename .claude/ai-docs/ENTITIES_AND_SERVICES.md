@@ -1,6 +1,6 @@
-# Tempo MVP - Entity & Service Summary
+# CRM MVP - Entity & Service Summary
 
-**Purpose:** High-level reference for all entities and their service operations in the Tempo brain dump application.
+**Purpose:** High-level reference for all entities and their service operations in the CRM brain dump application.
 
 ---
 

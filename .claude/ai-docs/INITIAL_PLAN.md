@@ -1,4 +1,4 @@
-# Tempo CRM - Product Requirements Document
+# Acme CRM - Product Requirements Document
 ## MVP Proof of Concept
 
 **Version:** 1.0
@@ -11,7 +11,7 @@
 ## 1. Executive Summary
 
 ### Product Vision
-Tempo is a modern sales intelligence CRM that aggregates context from multiple sources (meetings, emails, notes) and uses AI to provide actionable next steps for sales teams. Unlike traditional CRMs that are data entry burdens, Tempo focuses on intelligence augmentation and collaborative deal management.
+Acme is a modern sales intelligence CRM that aggregates context from multiple sources (meetings, emails, notes) and uses AI to provide actionable next steps for sales teams. Unlike traditional CRMs that are data entry burdens, Acme focuses on intelligence augmentation and collaborative deal management.
 
 ### MVP Objectives
 1. **Prove Pattern Stack Viability**: Demonstrate that Pattern Stack can rapidly build production-ready applications with clean, maintainable architecture
@@ -58,7 +58,7 @@ Tempo is a modern sales intelligence CRM that aggregates context from multiple s
   - Forecasting based on guesses
 
 ### Tertiary: Alex (System Administrator)
-- **Role**: Technical admin managing Tempo deployment
+- **Role**: Technical admin managing the Acme deployment
 - **Goals**:
   - Easy deployment and configuration
   - User management and permissions
@@ -848,7 +848,7 @@ ws.send(JSON.stringify({
 **Backend Structure (Atomic Architecture v2.5):**
 
 ```
-tempo-backend/
+crm-backend/
 ├── atoms/                      # Foundation layer
 │   ├── patterns/              # Pattern base classes (from Pattern Stack)
 │   ├── shared/                # Core dependencies
@@ -908,7 +908,7 @@ tempo-backend/
 **Frontend Structure:**
 
 ```
-tempo-frontend/
+crm-frontend/
 ├── atoms/                      # Base components (from frontend-patterns)
 │   └── @pattern-stack/frontend-patterns
 │
@@ -1116,8 +1116,7 @@ The following features are **explicitly excluded** from MVP to maintain focus:
 ### B. References
 - Pattern Stack Backend: `/Users/dug/Projects/pattern-stack/backend-patterns`
 - Pattern Stack Frontend: `/Users/dug/Projects/pattern-stack/frontend-patterns`
-- Atomic Architecture v2.5: `tempo-demo/.claude/ai-docs/architecture.md`
-- Job Description: https://jobs.ashbyhq.com/find-tempo/b5f28128-b020-4dfa-953d-6e5527924ab9
+- Atomic Architecture v2.5: `crm-demo/.claude/ai-docs/architecture.md`
 
 ### C. Open Questions
 1. Should we use OpenAI or local embeddings for cost?

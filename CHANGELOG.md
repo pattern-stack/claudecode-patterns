@@ -787,7 +787,7 @@ Consolidated bump for the design-loop port (PRs #95/v2 and #90/v2.1; the v1 port
 ### Notes
 
 - Foundational PR: ships the family folder, conventions, and registration form only. Member canvases (`github/pr-body`, `github/issue-body`, `github/epic-body`) are authored via `/sdlc:canvas new` in subsequent PRs — the canvas-author dialog is the right surface for the design decisions involved (knob enums, section requirements, verbosity defaults), not an upfront draft.
-- `pr-review-comment` and `epic-review-synthesis` continue to live as project-local canvases in `pattern-stack/dealbrain-integrations` for now. Migrating them into `plugin/canvases/github/` is a follow-up coordinated PR (delete from project-local + add here + update the `pr-reviewer` agent + `stack-review` skill references) — not bundled here because it touches a second repo.
+- `pr-review-comment` and `epic-review-synthesis` continue to live as project-local canvases in a consumer repo for now. Migrating them into `plugin/canvases/github/` is a follow-up coordinated PR (delete from project-local + add here + update the `pr-reviewer` agent + `stack-review` skill references) — not bundled here because it touches a second repo.
 - `just verify-canvases` continues to pass (no new `instructions.yaml` added; this PR is docs + registry only).
 
 ## [0.2.4] — 2026-05-24

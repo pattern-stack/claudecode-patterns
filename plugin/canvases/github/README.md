@@ -52,7 +52,7 @@ The pre-existing canvases (`spec`, `plan`, `envelope`, `session`, `quality-check
 
 ### Pending migration from project-local
 
-`pr-review-comment` and `epic-review-synthesis` currently live as project-local canvases in `pattern-stack/dealbrain-integrations` `.claude/canvases/`. Moving them upstream into this family is a follow-up coordinated PR (delete from project-local + add here + update the `pr-reviewer` agent + `stack-review` skill references). Not bundled with v1 because it touches a second repo.
+`pr-review-comment` and `epic-review-synthesis` currently live as project-local canvases in a consumer repo's `.claude/canvases/`. Moving them upstream into this family is a follow-up coordinated PR (delete from project-local + add here + update the `pr-reviewer` agent + `stack-review` skill references). Not bundled with v1 because it touches a second repo.
 
 ## How agents use the family
 
