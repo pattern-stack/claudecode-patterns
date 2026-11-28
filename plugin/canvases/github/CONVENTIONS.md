@@ -33,8 +33,8 @@ Closes owner/repo#60
 The keyword **MUST be immediately followed by the reference**. Any intervening prose breaks the parser. These look like closing lines but GitHub ignores them:
 
 ```
-Closes upstream tracker: pattern-stack/dealbrain-integrations#60.   ❌ (prose before ref)
-Closes PR A of pattern-stack/dealbrain-integrations#61.             ❌ (prose before ref)
+Closes upstream tracker: your-org/example-app#60.                   ❌ (prose before ref)
+Closes PR A of your-org/example-app#61.                             ❌ (prose before ref)
 This PR closes #17 as part of the rollout.                          ❌ (prose before ref)
 Closes #17, #18, #19.                                               ❌ (only #17 parses; multiple-on-one-line)
 ```
@@ -65,8 +65,8 @@ Every reference to an issue, PR, commit, comment, or branch — wherever it appe
 
 ```markdown
 …shipped via [PR #364](https://github.com/pattern-stack/codegen-patterns/pull/364) …
-…at commit [`8f6c87b`](https://github.com/pattern-stack/dealbrain-integrations/commit/8f6c87bdbdfbaec2bbe8317cfb136e9faab5b5a5) …
-…tracked in [#60](https://github.com/pattern-stack/dealbrain-integrations/issues/60) …
+…at commit [`8f6c87b`](https://github.com/your-org/example-app/commit/8f6c87bdbdfbaec2bbe8317cfb136e9faab5b5a5) …
+…tracked in [#60](https://github.com/your-org/example-app/issues/60) …
 ```
 
 Bare `#N` references work in some surfaces (PR/issue bodies in the same repo) but break the moment the artifact is cross-posted (Slack, email, another repo, an exported doc). Always-link is the only rule that works across every surface.
@@ -102,7 +102,7 @@ Heredoc bodies via `-f body="$(cat <<'EOF' ... EOF)"` or `-F body=@/path/to/file
 When a tracker comment cites a doc that lives in the repo, link the **commit-SHA permalink** — not a branch or `main` link. The branch may rebase; `main` shifts under the link. The SHA is forever.
 
 ```markdown
-Spec at [.ai-docs/stacks/crm-domain/specs/18.md](https://github.com/pattern-stack/dealbrain-integrations/blob/8f6c87bdbdfbaec2bbe8317cfb136e9faab5b5a5/.ai-docs/stacks/crm-domain/specs/18.md)
+Spec at [.ai-docs/stacks/crm-domain/specs/18.md](https://github.com/your-org/example-app/blob/8f6c87bdbdfbaec2bbe8317cfb136e9faab5b5a5/.ai-docs/stacks/crm-domain/specs/18.md)
 ```
 
 Workflow: after writing the spec, commit it on a branch, push, then patch the tracker comment with the commit-SHA permalink. This is how the specifier agent operates; canvas-rendered comments must do the same.
@@ -281,7 +281,7 @@ What `canvas-author` surfaces when tuning, validating, or authoring a github-fam
 
 ## Provenance
 
-- Closing-keyword format: empirically derived from [pattern-stack/dealbrain-integrations#60](https://github.com/pattern-stack/dealbrain-integrations/issues/60) close-hook miss (2026-05-13)
+- Closing-keyword format: empirically derived from a close-hook miss on a consumer repo's issue (2026-05-13)
 - URL-everywhere policy: project memory `feedback_always-link-urls`
 - REST-for-tracker-writes: project memory `reference_gh-cli-rate-limit-pools` + `CLAUDE.md` § GitHub API budget
 - Permalink-with-SHA pattern: project memory `feedback_spec-doc-commit`

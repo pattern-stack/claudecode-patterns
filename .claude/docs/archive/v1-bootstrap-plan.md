@@ -1,6 +1,6 @@
-# DealBrain Bootstrap Project Plan
+# Acme Bootstrap Project Plan
 
-**Goal**: Build autonomous development workflow with human-in-the-loop gates, then launch DealBrain using that workflow.
+**Goal**: Build autonomous development workflow with human-in-the-loop gates, then launch Acme using that workflow.
 
 **Philosophy**: 
 - Commands stay CLEAN - delegate details to skills
@@ -18,11 +18,11 @@
 **Create Team** (via tp CLI):
 ```bash
 # Option 1: From template
-tp team apply-template engineering --key DEAL --name "DealBrain Development"
+tp team apply-template engineering --key DEAL --name "Acme Development"
 
 # Option 2: Custom configuration
-tp team create DEAL "DealBrain Development" \
-  --description "DealBrain product development" \
+tp team create DEAL "Acme Development" \
+  --description "Acme product development" \
   --cycles --cycle-duration 14 --triage
 
 # Get Team ID for .env
@@ -30,7 +30,7 @@ tp team show DEAL
 ```
 
 **Team Configuration**:
-- Name: `${PROJECT_NAME}` (e.g., "DealBrain")
+- Name: `${PROJECT_NAME}` (e.g., "Acme")
 - Team Key: `${TEAM_KEY}` (e.g., "DEAL" - short, clean)
 - Copy Team ID for `.env` and `.tp/config.json`
 
@@ -848,7 +848,7 @@ Document all project conventions:
 - Refine based on learnings
 
 ### Week 2 (Optimize)
-- Complete remaining cleanup (TEMPO-33)
+- Complete remaining cleanup
 - Add webhook automation
 - Polish rough edges discovered in Week 1
 
@@ -950,7 +950,7 @@ test(features/users): add user service tests (DEAL-5)
 4. **Test immediately** - Create dummy issue, test strategy generation
 5. **Iterate** - Refine based on real usage
 6. **Continue** - Build remaining commands
-7. **Ship** - Copy to fresh dealbrain repo
+7. **Ship** - Copy to fresh acme repo
 8. **Use** - Build real backend foundation with workflow
 
 **Estimated Total Time**: 8-12 hours (over 2-3 days)
@@ -1007,7 +1007,7 @@ test(features/users): add user service tests (DEAL-5)
 ## File Structure After Bootstrap
 
 ```
-dealbrain/
+acme/
 ├── .env                           # Your project config
 ├── .env.example                   # Template
 ├── .gitignore

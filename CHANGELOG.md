@@ -5,6 +5,13 @@ All notable user-facing changes to the `sdlc` Claude Code plugin.
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Version field lives in [`plugin/.claude-plugin/plugin.json`](plugin/.claude-plugin/plugin.json) — bumping it is what triggers Claude Code's `/plugin update` to actually refresh the cache for existing consumers.
 
+## [0.2.44] — 2026-11-28
+
+### Changed — neutral wording
+
+Rewords references to an internal project in the github canvases' README and conventions. Removes an outdated
+planning doc. No behaviour change.
+
 ## [0.2.43] — 2026-10-28
 
 ### Added — sdlc delegate: start a phase or agent on another machine
@@ -787,7 +794,7 @@ Consolidated bump for the design-loop port (PRs #95/v2 and #90/v2.1; the v1 port
 ### Notes
 
 - Foundational PR: ships the family folder, conventions, and registration form only. Member canvases (`github/pr-body`, `github/issue-body`, `github/epic-body`) are authored via `/sdlc:canvas new` in subsequent PRs — the canvas-author dialog is the right surface for the design decisions involved (knob enums, section requirements, verbosity defaults), not an upfront draft.
-- `pr-review-comment` and `epic-review-synthesis` continue to live as project-local canvases in `pattern-stack/dealbrain-integrations` for now. Migrating them into `plugin/canvases/github/` is a follow-up coordinated PR (delete from project-local + add here + update the `pr-reviewer` agent + `stack-review` skill references) — not bundled here because it touches a second repo.
+- `pr-review-comment` and `epic-review-synthesis` continue to live as project-local canvases in a consumer repo for now. Migrating them into `plugin/canvases/github/` is a follow-up coordinated PR (delete from project-local + add here + update the `pr-reviewer` agent + `stack-review` skill references) — not bundled here because it touches a second repo.
 - `just verify-canvases` continues to pass (no new `instructions.yaml` added; this PR is docs + registry only).
 
 ## [0.2.4] — 2026-05-24
