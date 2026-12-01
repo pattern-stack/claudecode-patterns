@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { type HcRun, hcInput } from "../hc.js";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import path from "node:path";
+import { type HcCores, type HcRun, hcInput, runningCores } from "../hc.js";
+
+const one =
+  (run: HcRun): HcCores =>
+  async () => [{ name: "tempo", run }];
 
 type Term = { address: string; name?: string; status?: string | null; state?: string };
 
@@ -31,8 +39,8 @@ function fakeHc(
 describe("hcInput", () => {
   test("finds the terminal by its claude.session label and sends with hc send", async () => {
     const { run, calls } = fakeHc();
-    const r = await hcInput(run).deliver({ sessionId: "sess-a" }, "[voice] hello", true);
-    expect(r).toEqual({ ok: true, adapter: "hc", terminalId: "t7", matched: 1 });
+    const r = await hcInput(one(run)).deliver({ sessionId: "sess-a" }, "[voice] hello", true);
+    expect(r).toMatchObject({ ok: true, adapter: "hc", terminalId: "t7", matched: 1, working: false });
     expect(calls).toEqual([
       ["ls", "--json", "--label", "claude.session=sess-a"],
       ["send", "--json", "--", "t7", "[voice] hello"],
@@ -41,13 +49,13 @@ describe("hcInput", () => {
 
   test("text starting with a dash stays text, and control characters are stripped", async () => {
     const { run, calls } = fakeHc();
-    await hcInput(run).deliver({ sessionId: "sess-a" }, "-x\u001b[2Jline\nnext", true);
+    await hcInput(one(run)).deliver({ sessionId: "sess-a" }, "-x\u001b[2Jline\nnext", true);
     expect(calls[1]).toEqual(["send", "--json", "--", "t7", "-x[2Jline\nnext"]);
   });
 
   test("no terminal for the session is a plain 404 (the next adapter may try)", async () => {
     const { run, calls } = fakeHc();
-    const r = await hcInput(run).deliver({ sessionId: "other" }, "hi", true);
+    const r = await hcInput(one(run)).deliver({ sessionId: "other" }, "hi", true);
     expect(r).toMatchObject({ ok: false, adapter: "hc", status: 404 });
     expect(r.ok === false && r.unavailable).toBeFalsy();
     expect(calls.some((c) => c[0] === "send")).toBe(false);
@@ -55,20 +63,20 @@ describe("hcInput", () => {
 
   test("without a session id it matches nothing and runs nothing", async () => {
     const { run, calls } = fakeHc();
-    const r = await hcInput(run).deliver({ cwd: "/repo" }, "hi", true);
+    const r = await hcInput(one(run)).deliver({ cwd: "/repo" }, "hi", true);
     expect(r).toMatchObject({ ok: false, status: 404 });
     expect(calls).toEqual([]);
   });
 
   test("hc not running is unavailable, so another adapter may try", async () => {
     const { run } = fakeHc({ ls: { ok: false, err: "can't run hc: ENOENT" } });
-    const r = await hcInput(run).deliver({ sessionId: "sess-a" }, "hi", true);
+    const r = await hcInput(one(run)).deliver({ sessionId: "sess-a" }, "hi", true);
     expect(r).toMatchObject({ ok: false, status: 404, unavailable: true });
   });
 
   test("unreadable ls output is a 502", async () => {
     const { run } = fakeHc({ ls: { ok: true, out: "not json" } });
-    const r = await hcInput(run).deliver({ sessionId: "sess-a" }, "hi", true);
+    const r = await hcInput(one(run)).deliver({ sessionId: "sess-a" }, "hi", true);
     expect(r).toMatchObject({ ok: false, status: 502 });
   });
 
@@ -81,7 +89,7 @@ describe("hcInput", () => {
         ],
       },
     });
-    const r = await hcInput(run).deliver({ sessionId: "sess-a" }, "hi", true);
+    const r = await hcInput(one(run)).deliver({ sessionId: "sess-a" }, "hi", true);
     expect(r).toMatchObject({
       ok: false,
       status: 409,
@@ -104,7 +112,7 @@ describe("hcInput", () => {
         ],
       },
     });
-    const r = await hcInput(run).deliver({ sessionId: "sess-a" }, "hi", true);
+    const r = await hcInput(one(run)).deliver({ sessionId: "sess-a" }, "hi", true);
     expect(r).toMatchObject({ ok: true, terminalId: "t7" });
   });
 
@@ -112,7 +120,7 @@ describe("hcInput", () => {
     const { run, calls } = fakeHc({
       terms: { "sess-a": [{ address: "t7", status: "blocked", state: "live" }] },
     });
-    const r = await hcInput(run).deliver({ sessionId: "sess-a" }, "hi", true);
+    const r = await hcInput(one(run)).deliver({ sessionId: "sess-a" }, "hi", true);
     expect(r).toMatchObject({
       ok: false,
       status: 423,
@@ -124,29 +132,93 @@ describe("hcInput", () => {
   test("hc send refusing as blocked is a 423", async () => {
     const err = JSON.stringify({ error: { kind: "blocked", message: "t7 is blocked" } });
     const { run } = fakeHc({ send: { ok: false, err } });
-    const r = await hcInput(run).deliver({ sessionId: "sess-a" }, "hi", true);
+    const r = await hcInput(one(run)).deliver({ sessionId: "sess-a" }, "hi", true);
     expect(r).toMatchObject({ ok: false, status: 423 });
   });
 
   test("the terminal ending before the send is a 404", async () => {
     const err = JSON.stringify({ error: { kind: "not_found", message: 'no terminal "t7"' } });
     const { run } = fakeHc({ send: { ok: false, err } });
-    const r = await hcInput(run).deliver({ sessionId: "sess-a" }, "hi", true);
+    const r = await hcInput(one(run)).deliver({ sessionId: "sess-a" }, "hi", true);
     expect(r).toMatchObject({ ok: false, status: 404 });
   });
 
   test("any other send failure is a 502 carrying hc's message", async () => {
     const err = JSON.stringify({ error: { kind: "io", message: "socket closed" } });
     const { run } = fakeHc({ send: { ok: false, err } });
-    const r = await hcInput(run).deliver({ sessionId: "sess-a" }, "hi", true);
+    const r = await hcInput(one(run)).deliver({ sessionId: "sess-a" }, "hi", true);
     expect(r).toMatchObject({ ok: false, status: 502 });
     expect(r.ok === false && r.error).toContain("socket closed");
   });
 
   test("submit=false is refused: hc can't type without Enter", async () => {
     const { run, calls } = fakeHc();
-    const r = await hcInput(run).deliver({ sessionId: "sess-a" }, "draft", false);
+    const r = await hcInput(one(run)).deliver({ sessionId: "sess-a" }, "draft", false);
     expect(r).toMatchObject({ ok: false, status: 502, details: { reason: "no_type_only" } });
     expect(calls.some((c) => c[0] === "send")).toBe(false);
+  });
+});
+
+describe("searching every core", () => {
+  const core = (name: string, terms: Term[]) => {
+    const f = fakeHc({ terms: { "sess-a": terms } });
+    return { ...f, core: { name, run: f.run } };
+  };
+  const idle = (address: string): Term => ({ address, status: "idle", state: "live" });
+
+  test("the session is found in whichever core runs it, and sent through that core", async () => {
+    const a = core("builder", []);
+    const b = core("tempo", [idle("t7")]);
+    const r = await hcInput(async () => [a.core, b.core]).deliver({ sessionId: "sess-a" }, "hi", true);
+    expect(r.ok).toBe(true);
+    expect(a.calls.some((c) => c[0] === "send")).toBe(false);
+    expect(b.calls.at(-1)).toEqual(["send", "--json", "--", "t7", "hi"]);
+  });
+
+  test("a core's own terminal wins over the same session seen through another core's machine", async () => {
+    const a = core("builder", [idle("compute/t9")]);
+    const b = core("tempo", [idle("t9")]);
+    const r = await hcInput(async () => [a.core, b.core]).deliver({ sessionId: "sess-a" }, "hi", true);
+    expect(r).toMatchObject({ ok: true, terminalId: "t9" });
+  });
+
+  test("a remote terminal two cores list counts once; two real ones are ambiguous", async () => {
+    const a = core("builder", [idle("compute/t9")]);
+    const b = core("personal", [idle("compute/t9")]);
+    const single = await hcInput(async () => [a.core, b.core]).deliver({ sessionId: "sess-a" }, "hi", true);
+    expect(single.ok).toBe(true);
+    const c = core("tempo", [idle("t1")]);
+    const d = core("work", [idle("t1")]);
+    const two = await hcInput(async () => [c.core, d.core]).deliver({ sessionId: "sess-a" }, "hi", true);
+    expect(two).toMatchObject({ ok: false, status: 409 });
+  });
+
+  test("one core failing doesn't hide the others", async () => {
+    const bad = fakeHc({ ls: { ok: false, err: "boom" } });
+    const good = core("tempo", [idle("t7")]);
+    const r = await hcInput(async () => [{ name: "x", run: bad.run }, good.core]).deliver(
+      { sessionId: "sess-a" },
+      "hi",
+      true,
+    );
+    expect(r.ok).toBe(true);
+  });
+
+  test("a session mid-turn says so", async () => {
+    const a = core("tempo", [{ address: "t7", status: "working", state: "live" }]);
+    const r = await hcInput(async () => [a.core]).deliver({ sessionId: "sess-a" }, "hi", true);
+    expect(r).toMatchObject({ ok: true, working: true });
+  });
+
+  test("only cores whose socket answers are asked (hc would start the others)", async () => {
+    const root = mkdtempSync("/tmp/cores-");
+    for (const n of ["up", "down", "stale"]) mkdirSync(path.join(root, n));
+    writeFileSync(path.join(root, "stale", "stale.sock"), "");
+    const server = createServer().listen(path.join(root, "up", "up.sock"));
+    await once(server, "listening");
+    const { run } = fakeHc();
+    expect((await runningCores(root, () => run)).map((c) => c.name)).toEqual(["up"]);
+    server.close();
+    rmSync(root, { recursive: true, force: true });
   });
 });

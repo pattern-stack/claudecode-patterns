@@ -23,7 +23,11 @@ const PORT = Number.parseInt(process.env.PORT ?? "3993", 10);
 // On the network by default; every request that isn't from this machine needs a paired device (pairing.ts).
 // CC_VIEWER_HOST=127.0.0.1 keeps it on this machine only.
 const HOST = process.env.CC_VIEWER_HOST ?? "0.0.0.0";
-const STATE_DIR = path.join(process.env.XDG_STATE_HOME ?? path.join(homedir(), ".local", "state"), "cc-viewer");
+// CC_VIEWER_STATE_DIR moves the pairing key, voice state and database together (a second server on a spare port).
+const STATE_DIR = path.resolve(
+  process.env.CC_VIEWER_STATE_DIR ??
+    path.join(process.env.XDG_STATE_HOME ?? path.join(homedir(), ".local", "state"), "cc-viewer"),
+);
 
 function resolveEventStore(): { store?: EventStore; banner: string } {
   if (process.env.CC_VIEWER_PERSISTENCE === "0") {
@@ -35,7 +39,8 @@ function resolveEventStore(): { store?: EventStore; banner: string } {
 
   try {
     const store = new EventStore({ path: dbPath });
-    return { store, banner: `${dbPath} (${store.count()} events)` };
+    // No event count here: it reads a whole index and would hold up the first requests.
+    return { store, banner: dbPath };
   } catch (err) {
     return { banner: `disabled (EventStore init failed: ${(err as Error).message})` };
   }
@@ -44,8 +49,7 @@ function resolveEventStore(): { store?: EventStore; banner: string } {
 function resolveDbPath(): string {
   const override = process.env.CC_VIEWER_DB;
   if (override) return path.resolve(override);
-  const stateHome = process.env.XDG_STATE_HOME ?? path.join(homedir(), ".local", "state");
-  return path.join(stateHome, "cc-viewer", "events.db");
+  return path.join(STATE_DIR, "events.db");
 }
 
 const persistence = resolveEventStore();

@@ -9,6 +9,7 @@ import { VoiceService } from "../voice-service.js";
 
 const profile = { model: "m", voice: "v", instructions: "i" };
 const sessions = {
+  session: (id: string) => sessions.sessions().find((s) => s.sessionId === id) ?? null,
   sessions: () => [
     { sessionId: "sess-1", cwd: "/Users/x/proj", lastSeen: "2026-10-25T23:00:00.000Z" },
     { sessionId: "sess-2", cwd: "/Users/x/other", lastSeen: "2026-10-25T22:00:00.000Z" },
@@ -136,7 +137,7 @@ describe("replies, through the input port", () => {
     expect(sent[0]?.text).toBe("[voice] !rm -rf ~");
   });
 
-  test("a long reply arrives whole (up to 4,000 characters)", async () => {
+  test("a long reply arrives whole (up to 8,000 characters)", async () => {
     const v = make();
     v.setLink("sess-1");
     const long = "word ".repeat(260).trim(); // 1,299 characters
@@ -166,6 +167,8 @@ describe("replies, through the input port", () => {
       ok: false,
       reason: "There's a draft in Claude's input box",
       status: 423,
+      say: "blocked",
+      retry: true,
     });
   });
 });
@@ -179,4 +182,86 @@ describe("settings", () => {
       settings: { countdownMs: 1500, liveCaptions: false },
     });
   });
+});
+
+describe("a phone on a bad connection", () => {
+  test("a dead stream noticed after the phone reconnected doesn't drop the new one", () => {
+    const v = make();
+    const first = v.connect("phone");
+    v.connect("phone");
+    first.close();
+    expect(v.pageCount).toBe(1);
+  });
+
+  test("asking again while the first try is still typing gets the same outcome, not a false yes", async () => {
+    let refuse: (r: Awaited<ReturnType<SessionInput["deliver"]>>) => void = () => {};
+    let calls = 0;
+    input = {
+      name: "slow",
+      deliver: () => {
+        calls++;
+        return new Promise((done) => {
+          refuse = done;
+        });
+      },
+    };
+    const v = make();
+    v.setLink("sess-1");
+    const a = v.takeReply("hello", "r1");
+    const b = v.takeReply("hello", "r1");
+    refuse({ ok: false, adapter: "slow", status: 423, error: "blocked" });
+    expect((await a).ok).toBe(false);
+    expect((await b).ok).toBe(false);
+    expect(calls).toBe(1);
+  });
+
+  test("only a refusal before typing may be retried", async () => {
+    for (const [status, retry] of [[423, true], [404, true], [409, false], [502, false]] as const) {
+      input = { name: "f", deliver: async () => ({ ok: false, adapter: "f", status, error: "x" }) };
+      const v = make();
+      v.setLink("sess-1");
+      expect(await v.takeReply("hello", `r${status}`)).toMatchObject({ ok: false, retry });
+    }
+  });
+
+  test("linking looks one session up and takes its last hook as its state", () => {
+    const v = make({
+      sessions: {
+        sessions: () => {
+          throw new Error("linking must not list");
+        },
+        session: (id) => ({ sessionId: id, cwd: "/p", lastHook: "PreToolUse" }),
+      },
+    });
+    expect(v.setLink("sess-9").ok).toBe(true);
+    expect(v.linkView().status).toBe("working");
+  });
+
+  test("a long answer is made in parts", async () => {
+    const v = make();
+    v.setLink("sess-1");
+    const e = v.announce("This is one sentence of the answer. ".repeat(40));
+    expect(e?.parts?.length).toBeGreaterThan(2);
+    await v.audio(e?.id ?? 0, 1);
+    expect(synthCalls).toEqual([e?.parts?.[1] as string]);
+    expect(await v.audio(e?.id ?? 0, 99)).toBeNull();
+  });
+});
+
+test("a turn that dies on an error is said out loud", () => {
+  const v = make();
+  v.setLink("sess-1");
+  v.onViewerEvent("claude_code.hook", {
+    hookName: "StopFailure",
+    sessionId: "sess-1",
+    payload: { error: "server_error", last_assistant_message: "API Error: Can't reach the API server." },
+  });
+  const { stream } = v.connect("page");
+  return stream
+    .getReader()
+    .read()
+    .then(({ value }) => {
+      const hello = JSON.parse(new TextDecoder().decode(value).split("data: ")[1] as string);
+      expect(hello.history[0].speech).toContain("Can't reach the API server");
+    });
 });

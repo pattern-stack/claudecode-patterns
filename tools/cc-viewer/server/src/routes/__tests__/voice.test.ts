@@ -20,6 +20,7 @@ const voice = new VoiceService({
   stateDir: path.join(dir, "voice"),
   input,
   sessions: {
+    session: (id) => (id === "sess-1" ? { sessionId: id, cwd: "/p" } : null),
     sessions: () => [{ sessionId: "sess-1", cwd: "/p", lastSeen: "2026-10-25T23:00:00.000Z" }],
   },
   profile: { model: "m", voice: "v", instructions: "i" },

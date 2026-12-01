@@ -5,14 +5,14 @@
  *   OPENAI_API_KEY / CC_VOICE_KEY_FILE (default ~/.config/cc-voice/key)   without a key the page uses browser speech
  *   CC_VOICE_TTS_MODEL (gpt-4o-mini-tts-2025-03-20) · CC_VOICE_VOICE (marin) · CC_VOICE_INSTRUCTIONS
  *   CC_VOICE_STT_MODEL (gpt-4o-mini-transcribe, then whisper-1) · CC_VOICE_LANGUAGE (en)
- *   CC_VOICE_PREFIX ("[voice] ", never empty) · CC_VOICE_MAX_CHARS (1200, how much of an answer is said aloud)
+ *   CC_VOICE_PREFIX ("[voice] ", never empty) · CC_VOICE_MAX_CHARS (4000, how much of an answer is said aloud)
  */
 
 import type { SessionInput } from "../input/index.js";
 import { openAiKey, openAiRecognizer, openAiSynthesizer } from "./openai-speech.js";
 import { type SessionDirectory, VoiceService } from "./voice-service.js";
 
-export { VoiceService } from "./voice-service.js";
+export { PHRASES, VoiceService } from "./voice-service.js";
 
 export function voiceFromEnv(opts: {
   stateDir: string;

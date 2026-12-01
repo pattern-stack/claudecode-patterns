@@ -40,7 +40,8 @@ export function openAiSynthesizer(key: string, fetchImpl: typeof fetch = fetch):
             instructions: profile.instructions,
             response_format: "mp3",
           }),
-          signal: AbortSignal.timeout(60_000),
+          // A part is a few sentences and takes about 3 s. Past this the page says it in the browser's own voice.
+          signal: AbortSignal.timeout(15_000),
         });
         if (!r.ok)
           return { ok: false, reason: `TTS HTTP ${r.status}: ${(await r.text()).slice(0, 160)}` };
@@ -64,6 +65,7 @@ export function openAiRecognizer(
     name: "openai",
     async transcribe(audio, ext) {
       let last = "";
+      let transient = false;
       for (const model of models) {
         const form = new FormData();
         form.append("file", audio, `reply.${ext}`);
@@ -74,16 +76,19 @@ export function openAiRecognizer(
             method: "POST",
             headers: { Authorization: `Bearer ${key}` },
             body: form,
-            signal: AbortSignal.timeout(45_000),
+            // Short replies fail fast on a dead network; a long recording gets time to upload on a slow one.
+            signal: AbortSignal.timeout(15_000 + audio.size / 50),
           });
           if (r.ok)
             return { ok: true, text: ((await r.json()) as { text: string }).text.trim(), model };
           last = `${model} HTTP ${r.status}: ${(await r.text()).slice(0, 160)}`;
+          if (r.status === 429 || r.status >= 500) transient = true;
         } catch (e) {
-          last = `${model}: ${(e as Error).message}`;
+          // The network, not the model: another model would only wait as long again.
+          return { ok: false, reason: `${model}: ${(e as Error).message}`, transient: true };
         }
       }
-      return { ok: false, reason: last };
+      return { ok: false, reason: last, transient };
     },
   };
 }

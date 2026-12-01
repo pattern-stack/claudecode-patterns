@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
 <title>Voice · cc-viewer</title>
 <style>
   :root {
@@ -100,6 +101,11 @@
   .field select, .field input[type=text], .field input[type=number] { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); width: 100%; }
   .row { display: flex; gap: 10px; justify-content: flex-end; margin-top: 8px; }
   .check { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+  /* Driving: one huge target, nothing to read. Tap the panel to skip an answer or to talk. */
+  body.drive .stage { min-height: 58vh; display: flex; flex-direction: column; justify-content: center; }
+  body.drive .state { font-size: 34px; }
+  body.drive .actions .big { flex: 1 1 100%; min-height: 96px; font-size: 28px; }
+  body.drive #histSec, body.drive #modeHint { display: none; }
   @media (max-width: 520px) { .big { flex: 1 1 100%; } #hist li { grid-template-columns: 1fr auto; } #hist .who { grid-column: 1 / -1; } }
 </style>
 </head>
@@ -107,9 +113,11 @@
 <header>
   <div class="brand">Voice</div>
   <span id="conn" class="pill">connecting</span>
+  <span id="outPill" class="pill bad" hidden></span>
+  <span id="wakePill" class="pill" hidden></span>
   <span id="linkPill" class="pill" title="The Claude Code session replies go to">no session</span>
   <a id="chatLink" class="pill" href="/chat" hidden>chat</a>
-  <button id="modeBtn" title="Hands-free: the mic opens only when Claude asks you something. Push to talk: only while you hold Talk (or Space).">Hands-free</button>
+  <button id="modeBtn" title="Hands-free: the mic opens only when Claude asks you something. Push to talk: only while you hold Talk (or Space). Driving: always listening, screen kept on.">Hands-free</button>
   <button id="micBtn" class="toggle" aria-pressed="true" title="Mute turns the mic off in both modes">Mic on</button>
   <button id="voiceBtn" class="toggle" aria-pressed="true" title="Read answers aloud">Voice on</button>
   <button id="setBtn" aria-label="Settings" title="Settings">Settings</button>
@@ -142,7 +150,8 @@
     <div id="answerText">No answer yet.</div>
     <div class="meta" id="answerMeta"></div>
   </section>
-  <section>
+  <p class="meta" id="micName"></p>
+  <section id="histSec">
     <div class="label">Earlier</div>
     <ol id="hist"></ol>
   </section>
@@ -152,7 +161,9 @@
   <div class="card">
     <h1>Voice relay</h1>
     <p>The linked Claude Code session's answers are read aloud here. When Claude asks you something the page listens, and sends your reply as soon as you stop talking. Say "cancel" or tap Cancel to stop it.</p>
-    <button id="startBtn" class="big primary">Start</button>
+    <div class="actions"><button id="driveBtn" class="big primary">Start driving</button>
+    <button id="startBtn" class="big">Start</button></div>
+    <p class="fine">Driving keeps the screen on and the mic open, and listens whenever Claude isn't speaking.</p>
     <p class="fine" id="startNote">The browser asks for the microphone once.</p>
   </div>
 </div>
@@ -161,6 +172,7 @@
   <form method="dialog" id="setForm">
     <h2>Settings</h2>
     <label class="field"><span>Claude Code session replies go to</span><select name="link" id="linkSelect"></select></label>
+    <label class="field"><span>Microphone (this browser)</span><select name="mic" id="micSelect"></select></label>
     <label class="field"><span>Silence that ends your reply (seconds)</span><input type="number" name="silenceMs" min="0.6" max="6" step="0.1"></label>
     <label class="field"><span>Countdown before sending (seconds)</span><input type="number" name="countdownMs" min="0" max="15" step="0.5"></label>
     <label class="field"><span>Keep listening after an answer (seconds)</span><input type="number" name="listenWindowMs" min="5" max="600" step="5"></label>
@@ -180,7 +192,8 @@ const store = {
   set(k, v) { try { localStorage.setItem("voice-" + k, JSON.stringify(v)); } catch {} },
 };
 const CID = (() => { try { let v = sessionStorage.getItem("voice-client"); if (!v) { v = crypto.randomUUID().slice(0, 12); sessionStorage.setItem("voice-client", v); } return v; } catch { return Math.random().toString(36).slice(2, 14); } })();
-const api = (path, body) => fetch("/admin/voice/" + path, {
+const api = (path, body, ms = 20000) => fetch("/admin/voice/" + path, {
+  signal: AbortSignal.timeout(ms),
   method: body === undefined ? "GET" : "POST",
   headers: body instanceof Blob ? { "content-type": body.type } : body !== undefined ? { "content-type": "application/json" } : {},
   body: body instanceof Blob ? body : body !== undefined ? JSON.stringify(body) : undefined,
@@ -192,14 +205,20 @@ let link = null, linkStatus = "unknown";
 let S = "off", started = false, isPrimary = true, wasPrimary = false;
 let micOn = store.get("mic", true), voiceOn = store.get("voice", true);
 // "handsfree": after an answer the mic opens only if Claude asked something. "ptt": only while Talk (or Space) is used.
-let mode = store.get("mode", "handsfree") === "ptt" ? "ptt" : "handsfree";
+// "drive": always listening when nothing plays; the mic and the screen stay on; nothing needs a tap.
+const MODES = { handsfree: "Hands-free", ptt: "Push to talk", drive: "Driving" };
+let mode = store.get("mode", "handsfree"); if (!MODES[mode]) mode = "handsfree";
+const driving = () => mode === "drive";
+// Claude answers over a car's speaker and the mic stays open, so iOS must not switch the audio route each turn.
+const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 // micReady = permission granted and the level meter is wired; the stream itself is open only while listening.
 let micReady = false, workletNode = null, micSource = null;
 let history = [], current = null, queue = [];
 let ctx = null, stream = null, rec = null, recChunks = [], recStarted = 0, recMime = "";
+let micNamed = false, armAt = 0;
 let gen = 0;                 // bumps on every new flow; async steps from an older flow drop their result
 let floor = 0.01, score = 0, belowSince = 0, speechStart = 0, voicedMs = 0, lastFrame = 0;
-let listenUntil = 0, cdEnd = 0, cdPaused = false, appending = false, held = false, heldAt = 0;
+let lastDip = 0, lastLevel = 0, listenUntil = 0, cdEnd = 0, cdPaused = false, appending = false, held = false, heldAt = 0;
 let draftText = "", replyId = "", playing = null;
 
 const LABELS = {
@@ -214,16 +233,18 @@ function setState(s, sub) {
   $("stateLabel").textContent = LABELS[s];
   $("stateSub").textContent = sub ?? {
     idle: !micOn ? "Mic is muted. Answers are read aloud only."
+      : driving() ? "Tap Talk to start listening again."
       : mode === "ptt" ? "Push to talk: hold Talk or Space while you speak, or tap Talk and pause when you're done."
       : "Hands-free: the mic opens when Claude asks you something. Tap Talk to say something anyway.",
     playing: "Tap Stop speaking to skip to your reply.",
-    listening: "Say your reply. It's sent a moment after you stop talking.",
+    listening: driving() ? (linkStatus === "working" ? "Claude is working. Anything you say is queued for it." : 'Just talk. "Repeat that" plays it again; "stop listening" mutes.')
+      : "Say your reply. It's sent a moment after you stop talking.",
     hearing: "", transcribing: "", sending: "",
     countdown: 'Say "cancel" or tap Cancel. Keep talking to add more.',
     sent: "Claude has it and is working. The answer plays here when it's ready.", blocked: "", off: "",
   }[s] ?? "";
   const show = (id, on) => { $(id).hidden = !on; };
-  show("talkBtn", ["idle", "listening", "hearing", "sent"].includes(s) && micOn);
+  show("talkBtn", ["idle", "listening", "hearing", "sent"].includes(s) && (micOn || driving()));
   $("talkBtn").textContent = s === "hearing" ? "Done talking" : "Talk";
   show("sendBtn", ["countdown", "blocked"].includes(s));
   $("sendBtn").textContent = s === "blocked" ? "Try again" : "Send now";
@@ -236,7 +257,9 @@ function setState(s, sub) {
   show("countdown", s === "countdown");
   if (s !== "blocked") show("warn", false);
   // Release the microphone whenever nothing needs it, so it is really off (and the OS mic light with it).
-  if (["off", "idle", "playing", "sending", "sent", "blocked"].includes(s)) closeMic();
+  // Driving keeps it open (nothing is recorded outside listening): reopening it flips a car's Bluetooth to call audio
+  // each time, which eats the first word, and iOS may ask for permission again.
+  if (["off", "idle", "playing", "sending", "sent", "blocked"].includes(s) && !(driving() && micOn)) closeMic();
   document.title = (s === "listening" || s === "hearing" ? "● " : s === "countdown" ? "⏳ " : s === "sent" ? "✓ " : "") + LABELS[s] + " · Voice";
 }
 const note = (msg) => { $("stateSub").textContent = msg; };
@@ -251,10 +274,11 @@ registerProcessor("level",Level)`;
 
 function onLevel(rms) {
   const now = performance.now(), dt = lastFrame ? Math.min(now - lastFrame, 200) : 43;
-  lastFrame = now;
+  lastFrame = lastLevel = now;
   const thr = Math.max(floor * settings.sensitivity, 0.012);
   $("meterBar").style.width = Math.min(100, (rms / (thr * 3)) * 100) + "%";
-  const armed = micOn && isPrimary && ["listening", "hearing", "countdown"].includes(S);
+  if (armAt && now >= armAt) { armAt = 0; score = 0; if (S === "listening") startRec(); }
+  const armed = !armAt && micOn && isPrimary && ["listening", "hearing", "countdown"].includes(S);
   if (S !== "hearing") floor = Math.min(Math.max(rms < floor ? floor * 0.7 + rms * 0.3 : floor * 0.99 + rms * 0.01, 0.0015), 0.05);
   if (armed) {
     const loud = rms > thr;
@@ -263,10 +287,13 @@ function onLevel(rms) {
     if (S === "hearing" && loud) voicedMs += dt;
     if (S !== "hearing" && score >= 200) speechBegan(now);
     else if (S === "hearing" && !held && belowSince && now - belowSince >= settings.silenceMs) speechEnded();
-    else if (S === "hearing" && now - speechStart > 120000) speechEnded();
+    else if (S === "hearing" && now - speechStart > 300000) speechEnded();
+    // Speech always dips within a few seconds; a level that never does is a window or a fan, so it's the new floor.
+    if (!loud) lastDip = now;
+    if (S === "hearing" && now - lastDip > 6000) { floor = Math.min(rms, 0.05); lastDip = now; }
   }
   if (S === "listening" && now > listenUntil) stopListening("Stopped listening. Tap Talk to reply.");
-  if (S === "listening" && rec && now - recStarted > 20000 && rms < thr * 0.5) startRec(); // trim leading silence
+  if (S === "listening" && rec && score < 50 && now - recStarted > (rms < thr * 0.5 ? 20000 : 60000)) startRec(); // trim leading silence
   if (S === "countdown") {
     if (!cdPaused) {
       const left = Math.max(0, cdEnd - now);
@@ -278,14 +305,37 @@ function onLevel(rms) {
 }
 
 const MIC_CONSTRAINTS = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
+// Bluetooth: macOS likes to make the car the microphone too, which turns the car's sound into a phone call. Driving uses
+// the Mac's own microphone and leaves the car as a plain speaker. Settings > Microphone picks another.
+const OWN_MIC = /macbook|built-?in/i;
+async function micConstraints() {
+  const audio = { ...MIC_CONSTRAINTS.audio };
+  const all = (await navigator.mediaDevices.enumerateDevices().catch(() => [])).filter((d) => d.kind === "audioinput");
+  const want = store.get("micDevice", "");
+  const d = want ? all.find((x) => x.deviceId === want) : driving() && !isIOS ? all.find((x) => OWN_MIC.test(x.label) && x.deviceId !== "default") : null;
+  if (d) audio.deviceId = { exact: d.deviceId };
+  return { audio };
+}
 async function openMic(throwOnError = false) {
-  if (stream) return true;
+  if (stream && stream.getAudioTracks().some((t) => t.readyState === "live")) return true;
+  closeMic();
   try {
-    stream = await navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS);
+    if (navigator.audioSession) navigator.audioSession.type = driving() ? "play-and-record" : "auto";
+    stream = await navigator.mediaDevices.getUserMedia(await micConstraints());
+    if (driving() && !isIOS && !micNamed) {
+      // Names are hidden until the first permission; now they're known, so choose again once.
+      micNamed = true;
+      const c = await micConstraints();
+      if (c.audio.deviceId && stream.getAudioTracks()[0]?.getSettings().deviceId !== c.audio.deviceId.exact) {
+        stream.getTracks().forEach((t) => t.stop());
+        stream = await navigator.mediaDevices.getUserMedia(c);
+      }
+    }
+    $("micName").textContent = "Microphone: " + (stream.getAudioTracks()[0]?.label || "default");
     stream.getAudioTracks().forEach((t) => (t.enabled = micOn));
     micSource = ctx.createMediaStreamSource(stream);
     micSource.connect(workletNode);
-    lastFrame = 0;
+    lastFrame = 0; lastLevel = performance.now();
     return true;
   } catch (e) {
     stream = null; micSource = null;
@@ -329,7 +379,7 @@ let sr = null, wantCaptions = false, srErrors = 0, capFinal = "", capInterim = "
 const caption = () => (capFinal + " " + capInterim).trim();
 const resetCaption = () => { capFinal = ""; capInterim = ""; };
 function startCaptions() {
-  if (!SR || !settings.liveCaptions) return;
+  if (!SR || !settings.liveCaptions || driving() || isIOS) return; // on iOS it takes the mic from the recorder
   wantCaptions = true;
   if (sr) return;
   try {
@@ -361,19 +411,31 @@ async function listen(ms = settings.listenWindowMs, cue = false) {
   if (g !== gen) return; // something else took over while the mic was opening
   appending = false; held = false; draftText = ""; replyId = ""; score = 0; belowSince = 0;
   $("draft").value = "";
-  listenUntil = performance.now() + ms;
+  listenUntil = driving() ? Infinity : performance.now() + ms;
   setState("listening");
   startRec(); resetCaption(); startCaptions();
   if (cue) chime("listen");
+  // Bluetooth plays what we sent a moment late: don't let the mic take the end of Claude's answer for a reply.
+  armAt = driving() ? performance.now() + Math.min(1500, ((ctx.outputLatency || 0) + (ctx.baseLatency || 0)) * 1000) + (cue ? 450 : 250) : 0;
 }
-function stopListening(msg) { gen++; abortRec(); stopCaptions(); held = false; setState("idle", msg); }
+function stopListening(msg) {
+  gen++; abortRec(); stopCaptions(); held = false;
+  if (driving()) { micOn = false; store.set("mic", false); renderToggles(); } // otherwise it would listen again by itself
+  setState("idle", msg);
+}
 
 function speechBegan(now) {
+  lastDip = now;
   if (S === "countdown") { appending = true; cdPaused = true; draftText = $("draft").value.trim() || draftText; }
   speechStart = now - 200; voicedMs = 200; belowSince = 0;
   resetCaption();
   setState("hearing", appending ? "Adding to your reply…" : "");
 }
+
+// What the mic makes of road noise: the transcriber's stock phrases, after barely any voice.
+const NOISE_TEXT = /^\W*(you|thank you|thanks( for watching)?|bye|okay|uh|um|hmm)\W*$/i;
+const REPEAT = /^\W*(please )?(repeat( that| it)?|say (that|it) again|play (that|it) again)( please)?\W*$/i;
+const MUTE = /^\W*(stop listening|mute|mute yourself)\W*$/i;
 
 async function speechEnded() {
   const g = ++gen, wasAppending = appending, cap = caption(), voiced = voicedMs;
@@ -382,14 +444,15 @@ async function speechEnded() {
   const blob = await stopRec();
   if (g !== gen) return;
   if (!blob || (voiced < 300 && !wasAppending)) return resumeAfterNoise(wasAppending); // short words still count in the countdown ("stop")
+  if (driving()) return driveReply(blob, voiced, g);
   let text = "";
   try {
-    const r = await api("transcribe", blob);
+    const r = await api("transcribe", blob, 60000);
     if (r.ok) text = r.text;
     else if (cap) { text = cap; } else throw new Error(r.reason);
   } catch (e) {
     if (cap) text = cap;
-    else { if (g === gen) fail("Couldn't write that down (" + e.message + "). Tap Talk to try again.", "Sorry, I couldn't make that out."); return; }
+    else { if (g === gen) fail("Couldn't write that down (" + e.message + "). Tap Talk to try again.", "unclear"); return; }
   }
   if (g !== gen) return;
   text = text.trim();
@@ -405,6 +468,7 @@ async function speechEnded() {
 }
 function resumeAfterNoise(wasAppending) {
   if (wasAppending) { appending = false; startCountdown(true); return; }
+  if (driving()) return listen();
   setState("listening"); listenUntil = Math.max(listenUntil, performance.now() + 15000); startRec(); resetCaption(); startCaptions();
 }
 
@@ -427,20 +491,114 @@ async function sendDraft() {
   draftText = text; replyId = replyId || crypto.randomUUID();
   setState("sending");
   let r;
-  try { r = await api("reply", { text, replyId }); } catch (e) { r = { ok: false, reason: "Lost the connection to the Mac (" + e.message + ")." }; }
+  try { r = await api("reply", { text, replyId }, 100000); } catch (e) { r = { ok: false, reason: "Lost the connection to the Mac (" + e.message + ")." }; }
   if (g !== gen) return;
   if (r.ok) {
-    heardCue();
+    heardCue(r.working);
     draftText = ""; replyId = ""; $("draft").value = "";
     // Stay on "Heard you" until the answer arrives (onAnswer plays from this state), so a glance says Claude has it.
     setState("sent");
     if (queue.length) setTimeout(() => { if (S === "sent" && g === gen && queue.length) play(queue.shift()); }, 1200);
+  } else if (r.retry || !r.say) {
+    // Not typed in: keep it and keep trying, the same way driving does.
+    const item = { id: replyId, at: Date.now(), text, sessionId: link && link.sessionId, tries: 0 };
+    outbox.push(item); keep(item); renderOutbox();
+    draftText = ""; replyId = ""; $("draft").value = "";
+    setState("idle", r.reason); chime("error"); say(r.say || "offline");
   } else {
-    fail(r.reason, "Not sent. " + spokenReason(r.reason));
+    fail(r.reason, r.say);
   }
 }
-const spokenReason = (reason) => /draft/i.test(reason) ? "There's a draft in Claude's box on the Mac." : /question or approval/i.test(reason) ? "Claude is waiting on a question on the Mac."
-  : /no session is linked/i.test(reason) ? "No session is linked." : /no herdr pane|no live terminal|isn't running/i.test(reason) ? "That session isn't open in a terminal." : "Check the page.";
+
+// ---- driving: every reply goes through the outbox ---------------------------------------------------------------
+// A reply is kept (in this browser's storage) from the moment you stop talking until Claude has it: the recording, then
+// its text. No signal, a locked phone or a reload only delays it. Same replyId every try, so it is typed in once.
+const KEEP_TRYING_MS = 30 * 60000;
+let outbox = [], flushing = null, toldStuck = "";
+const idb = new Promise((done) => {
+  try {
+    const r = indexedDB.open("voice-outbox", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("items", { keyPath: "id" });
+    r.onsuccess = () => done(r.result); r.onerror = () => done(null);
+  } catch { done(null); }
+});
+async function disk(op, arg) {
+  const db = await idb; if (!db) return [];
+  return new Promise((done) => {
+    try {
+      const st = db.transaction("items", op === "getAll" ? "readonly" : "readwrite").objectStore("items");
+      const r = st[op](arg); r.onsuccess = () => done(r.result); r.onerror = () => done([]);
+    } catch { done([]); }
+  });
+}
+const keep = (item) => disk("put", item);
+function drop(item) { outbox = outbox.filter((o) => o !== item); disk("delete", item.id); renderOutbox(); }
+
+async function driveReply(blob, voiced, g) {
+  const item = { id: crypto.randomUUID(), at: Date.now(), blob, voiced, sessionId: link && link.sessionId, text: "", tries: 0 };
+  outbox.push(item); keep(item); renderOutbox();
+  setState("sending");
+  const r = await flush();
+  if (g !== gen) return;
+  afterReply(r, g);
+}
+// Spoken outcome, then back to listening (or to the answer that came in meanwhile).
+async function afterReply(r, g) {
+  if (r === "sent" || r === "queued") { setState("sent"); await heardCue(r === "queued"); }
+  else if (r === "repeat") { if (current) return play(current); await say("nothing"); }
+  else if (r === "muted") { micOn = false; store.set("mic", false); renderToggles(); setState("idle"); return say("muted"); }
+  else if (r && r !== "noise") { chime("error"); await say(r); }
+  if (g !== gen) return;
+  if (queue.length) return play(queue.shift());
+  if (driving()) listen(); else setState("idle");
+}
+// Send what's waiting, oldest first. Returns the last one's outcome: sent, queued, or the phrase that says why not.
+function flush() {
+  flushing ??= (async () => {
+    let out = "";
+    while (outbox.length) {
+      out = await deliver(outbox[0]);
+      if (!["sent", "queued", "noise", "cancelled", "repeat", "muted", "unsure", "gaveup", "unclear"].includes(out)) break;
+      drop(outbox[0]);
+    }
+    return out;
+  })().finally(() => { flushing = null; });
+  return flushing;
+}
+async function deliver(item) {
+  if (Date.now() - item.at > KEEP_TRYING_MS || (item.sessionId && link && item.sessionId !== link.sessionId)) return giveUp(item);
+  if (!item.text) {
+    let r;
+    try { r = await api("transcribe", item.blob, 150000); } catch { return "offline"; }
+    if (!r.ok) return r.transient || ++item.tries < 2 ? "later" : "unclear"; // no internet: kept and tried again
+    const text = r.text.trim();
+    if (!text.replace(/[\s.,!?…-]/g, "") || (item.voiced < 600 && NOISE_TEXT.test(text))) return "noise";
+    if (CANCEL.test(text) || CANCEL_TAIL.test(text)) return "cancelled";
+    if (REPEAT.test(text)) return "repeat";
+    if (MUTE.test(text)) return "muted";
+    item.text = text; item.blob = null; keep(item); renderOutbox();
+  }
+  let r;
+  try { r = await api("reply", { text: item.text, replyId: item.id }, 100000); } catch { return "offline"; }
+  if (r.ok) return r.working ? "queued" : "sent";
+  $("warn").textContent = r.reason; $("warn").hidden = false;
+  return r.retry ? r.say : giveUp(item, r.say);
+}
+function giveUp(item, why = "gaveup") {
+  history.push({ id: -item.at, ts: item.at, kind: "reply", unsent: true, text: "(not sent) " + (item.text || "a recording") });
+  renderHistory();
+  return why;
+}
+// Retries happen quietly; only a change is spoken.
+setInterval(async () => {
+  if (!started || !outbox.length || flushing || ["hearing", "transcribing", "sending", "playing"].includes(S)) return;
+  const r = await flush();
+  if ((r === "sent" || r === "queued" || r === "gaveup" || r === "unsure") && ["listening", "idle", "sent"].includes(S)) { const g = ++gen; abortRec(); afterReply(r, g); }
+}, 5000);
+function renderOutbox() {
+  $("outPill").hidden = !outbox.length;
+  $("outPill").textContent = outbox.length + " waiting to send";
+}
 
 function fail(reason, spoken) {
   abortRec(); stopCaptions();
@@ -448,7 +606,7 @@ function fail(reason, spoken) {
   $("warn").textContent = reason; $("warn").hidden = false;
   if (!draftText) { $("draft").hidden = true; $("sendBtn").hidden = true; $("cancelBtn").textContent = "OK"; }
   chime("error");
-  if (spoken && voiceOn) sayBrowser(spoken).catch(() => {});
+  if (spoken) say(spoken);
 }
 
 function cancelDraft(msg) {
@@ -456,7 +614,7 @@ function cancelDraft(msg) {
   draftText = ""; replyId = ""; appending = false; held = false; $("draft").value = "";
   chime("error");
   if (queue.length) return play(queue.shift());
-  if (micOn && mode === "handsfree") listen().then(() => { if (S === "listening") note(msg || "Cancelled. Listening again."); });
+  if (micOn && mode !== "ptt") listen().then(() => { if (S === "listening") note(msg || "Cancelled. Listening again."); });
   else setState("idle", "Cancelled.");
 }
 
@@ -467,31 +625,44 @@ async function play(entry) {
   current = entry; renderAnswer(); store.set("heard", Math.max(store.get("heard", 0), entry.id));
   setState("playing");
   if (!voiceOn) return afterPlay(g);
-  try {
-    if (!entry.audio) throw new Error("no audio");
-    const res = await fetch(`/admin/voice/audio/${entry.id}`);
-    if (!res.ok) throw new Error("audio HTTP " + res.status);
-    const buf = await ctx.decodeAudioData(await res.arrayBuffer());
+  const parts = entry.parts && entry.parts.length ? entry.parts : [entry.speech || entry.text];
+  const clip = (i) => fetchClip(`audio/${entry.id}?part=${i}`).catch(() => null);
+  let next = entry.audio ? clip(0) : Promise.resolve(null);
+  for (let i = 0; i < parts.length; i++) {
+    const buf = await next;
     if (g !== gen) return;
+    next = entry.audio && i + 1 < parts.length ? clip(i + 1) : Promise.resolve(null);
+    if (buf) await playBuffer(buf); else await sayBrowser(parts[i]).catch(() => {});
+    if (g !== gen) return;
+  }
+  afterPlay(g);
+}
+async function fetchClip(path) {
+  const res = await fetch("/admin/voice/" + path, { signal: AbortSignal.timeout(20000) });
+  if (!res.ok) throw new Error("audio HTTP " + res.status);
+  return await ctx.decodeAudioData(await res.arrayBuffer());
+}
+function playBuffer(buf) {
+  return new Promise((done) => {
+    if (ctx.state !== "running") ctx.resume().catch(() => {});
     const src = ctx.createBufferSource();
     src.buffer = buf; src.connect(ctx.destination);
-    src.onended = () => { if (playing === src) { playing = null; afterPlay(g); } };
+    src.onended = () => { if (playing === src) playing = null; done(); };
+    src.stopNow = done;
     playing = src; src.start();
-  } catch (e) {
-    try { await sayBrowser(entry.text); } catch {}
-    afterPlay(g);
-  }
+  });
 }
 // Whether an answer wants a reply: the Mac can say so explicitly (FINAL_ANSWER_LISTEN), else it's a closing question.
 const wantsReply = (e) => !!e && (typeof e.listen === "boolean" ? e.listen : /\?["'”’)\]]*$/.test(e.text.trim()));
 function afterPlay(g) {
   if (g !== gen) return;
   if (queue.length) return play(queue.shift());
-  if (micOn && mode === "handsfree" && wantsReply(current)) listen(undefined, true);
+  if (micOn && driving()) listen(undefined, true);
+  else if (micOn && mode === "handsfree" && wantsReply(current)) listen(undefined, true);
   else setState("idle");
 }
 function stopPlayback() {
-  if (playing) { const p = playing; playing = null; p.onended = null; try { p.stop(); } catch {} }
+  if (playing) { const p = playing; playing = null; p.onended = null; try { p.stop(); } catch {} if (p.stopNow) p.stopNow(); }
   try { speechSynthesis.cancel(); } catch {}
 }
 function sayBrowser(text) {
@@ -515,12 +686,19 @@ function chime(kind) {
 
 // The instant "heard you": two bright notes, louder than the other chimes so they carry over a TV, then "Got it"
 // in the answer voice (a clip the server makes once), or the browser's voice if the clip isn't there.
-let ackBuf = null;
-async function loadAck() {
-  try { const r = await fetch("/admin/voice/ack"); if (r.ok) ackBuf = await ctx.decodeAudioData(await r.arrayBuffer()); } catch {}
+// The page's own phrases, in the answer voice, all loaded at Start: "no connection" has to play without one.
+const phrases = {}; let phraseText = {};
+async function loadPhrases() {
+  try { phraseText = (await api("phrase")).phrases; } catch { return; }
+  for (const name of Object.keys(phraseText)) fetchClip("phrase/" + name).then((b) => { phrases[name] = b; }).catch(() => {});
 }
-function heardCue() {
-  if (!ctx || !voiceOn) return;
+async function say(name) {
+  if (!voiceOn || !ctx) return;
+  if (phrases[name]) return playBuffer(phrases[name]);
+  return sayBrowser(phraseText[name] || name).catch(() => {});
+}
+function heardCue(working) {
+  if (!ctx || !voiceOn) return Promise.resolve();
   const t = ctx.currentTime;
   for (const [f, d] of [[988, 0], [1319, 0.11]]) {
     const o = ctx.createOscillator(), gn = ctx.createGain();
@@ -528,10 +706,7 @@ function heardCue() {
     gn.gain.setValueAtTime(0.0001, t + d); gn.gain.exponentialRampToValueAtTime(0.3, t + d + 0.015); gn.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.18);
     o.connect(gn).connect(ctx.destination); o.start(t + d); o.stop(t + d + 0.2);
   }
-  setTimeout(() => {
-    if (ackBuf) { const s = ctx.createBufferSource(); s.buffer = ackBuf; s.connect(ctx.destination); s.start(); }
-    else sayBrowser("Got it").catch(() => {});
-  }, 300);
+  return new Promise((r) => setTimeout(r, 300)).then(() => say(working ? "queued" : "ack"));
 }
 
 function onAnswer(entry) {
@@ -570,7 +745,8 @@ function renderHistory() {
   }
 }
 function renderToggles() {
-  $("modeBtn").textContent = mode === "ptt" ? "Push to talk" : "Hands-free";
+  $("modeBtn").textContent = MODES[mode];
+  document.body.classList.toggle("drive", driving() && started);
   $("micBtn").setAttribute("aria-pressed", micOn); $("micBtn").textContent = micOn ? "Mic on" : "Mic muted";
   $("voiceBtn").setAttribute("aria-pressed", voiceOn); $("voiceBtn").textContent = voiceOn ? "Voice on" : "Voice off";
   if (stream) stream.getAudioTracks().forEach((t) => (t.enabled = micOn));
@@ -578,16 +754,70 @@ function renderToggles() {
 function renderPrimary() { $("notPrimary").hidden = isPrimary || !started; }
 
 // ---- server events ----------------------------------------------------------------------------------------------
-let es = null, errors = 0;
+let es = null, errors = 0, lastEvent = 0, downSince = 0, toldDown = false;
+function connectionBack() {
+  downSince = 0;
+  if (toldDown) { toldDown = false; if (driving() && started && S === "listening") { const g = ++gen; abortRec(); say("back").then(() => g === gen && listen()); } }
+}
+// The server pings every 15 s. A phone's dead connection can look open for minutes, and a browser gives up for good on
+// an error page (a restarting server, a proxy), so the page decides for itself when to connect again.
+setInterval(() => {
+  const silent = Date.now() - lastEvent > 40000, closed = es && es.readyState === 2;
+  if (silent || closed) { if (!downSince) downSince = Date.now(); connect(); }
+  if (driving() && started && downSince && !toldDown && Date.now() - downSince > 15000 && S === "listening") {
+    toldDown = true; const g = ++gen; abortRec(); say("lost").then(() => g === gen && listen());
+  }
+  keepAlive();
+}, 4000);
+
+// Driving: whatever took the audio (a call, Siri, navigation, the lock screen, another Bluetooth route) gives it back.
+let wake = null, reviving = false;
+async function keepAlive() {
+  if (!started || !driving()) return;
+  if (ctx && ctx.state !== "running") await ctx.resume().catch(() => {});
+  if (!wake && navigator.wakeLock && !document.hidden) {
+    try { wake = await navigator.wakeLock.request("screen"); wake.onrelease = () => { wake = null; renderWake(); }; } catch {}
+  }
+  renderWake();
+  // The audio stopped mid-sentence: send what was said rather than wait for a silence that won't come.
+  if (S === "hearing" && performance.now() - lastLevel > 5000) return speechEnded();
+  const deaf = !stream || !stream.getAudioTracks().some((t) => t.readyState === "live" && !t.muted) || (S === "listening" && performance.now() - lastLevel > 5000);
+  if (micOn && micReady && deaf && !reviving && ["listening", "idle", "sent"].includes(S)) {
+    reviving = true;
+    try { closeMic(); await listen(); } finally { reviving = false; }
+  } else if (micOn && micReady && S === "idle") listen();
+}
+function renderWake() {
+  const p = $("wakePill"); p.hidden = !(started && driving());
+  p.textContent = wake ? "screen stays on" : "screen may lock"; p.className = "pill " + (wake ? "good" : "bad");
+}
+function awake() { if (document.hidden) return; keepAlive(); if (Date.now() - lastEvent > 20000 || (es && es.readyState !== 1)) connect(); }
+document.addEventListener("visibilitychange", awake);
+window.addEventListener("pageshow", awake);
+window.addEventListener("online", awake);
+// The car connected or went away: the open mic is still on the old route. Opening the mic can itself fire this, so act
+// only when the list of microphones really changed.
+let mics = "";
+navigator.mediaDevices?.addEventListener?.("devicechange", async () => {
+  const now = (await navigator.mediaDevices.enumerateDevices().catch(() => [])).filter((d) => d.kind === "audioinput").map((d) => d.deviceId).sort().join();
+  const changed = mics && now !== mics; mics = now;
+  if (changed && started && driving() && S === "listening") { closeMic(); listen(); }
+});
+
 function connect() {
+  if (es) es.close();
   es = new EventSource(`/admin/voice/events?client=${CID}`);
-  es.onopen = () => { errors = 0; $("conn").textContent = "live"; $("conn").className = "pill good"; };
+  lastEvent = Date.now();
+  es.onopen = () => { errors = 0; lastEvent = Date.now(); $("conn").textContent = "live"; $("conn").className = "pill good"; connectionBack(); };
   es.onerror = () => {
     $("conn").textContent = "reconnecting"; $("conn").className = "pill bad";
+    if (!downSince) downSince = Date.now();
     if (++errors === 3) api("settings").catch((e) => { $("conn").textContent = "offline"; note("Can't reach the dashboard: " + e.message + "."); });
   };
+  es.addEventListener("ping", () => { lastEvent = Date.now(); });
   es.addEventListener("hello", (m) => {
     const d = JSON.parse(m.data);
+    lastEvent = Date.now();
     settings = { ...settings, ...d.settings }; history = d.history || [];
     renderLink(d);
     const answers = history.filter((e) => e.kind === "answer");
@@ -598,7 +828,7 @@ function connect() {
   });
   es.addEventListener("primary", (m) => {
     isPrimary = JSON.parse(m.data).primary === CID;
-    if (isPrimary) wasPrimary = true;
+    wasPrimary = isPrimary;
     renderPrimary();
     if (!isPrimary && started && !["idle", "off"].includes(S)) { gen++; abortRec(); stopCaptions(); stopPlayback(); setState("idle", "Another page took over."); }
   });
@@ -631,21 +861,29 @@ function renderLink(d) {
   $("chatLink").href = "/chat/" + encodeURIComponent(link.sessionId); $("chatLink").hidden = false;
 }
 // Play the newest answer if this browser hasn't heard it and it arrived in the last ten minutes.
-function playIfUnheard() {
-  const a = history.filter((e) => e.kind === "answer").pop();
-  if (a && a.id > store.get("heard", 0) && Date.now() - a.ts < 600000) play(a);
+function playIfUnheard(atStart = false) {
+  const heard = store.get("heard", 0), since = Date.now() - (driving() ? 1800000 : 600000);
+  const missed = history.filter((e) => e.kind === "answer" && e.id > heard && e.ts > since);
+  if (!missed.length) return;
+  // Driving: what arrived while the phone was away, oldest first (the last three). Otherwise just the newest.
+  const [first, ...rest] = missed.slice(driving() && !atStart ? -3 : -1);
+  queue.push(...rest.filter((e) => !queue.some((q) => q.id === e.id)));
+  play(first);
 }
 
 // ---- start --------------------------------------------------------------------------------------------------------
 async function start(auto = false) {
-  $("startBtn").disabled = true;
+  $("startBtn").disabled = $("driveBtn").disabled = true;
   try {
-    ctx = new AudioContext();
+    try { if (navigator.audioSession) navigator.audioSession.type = driving() ? "play-and-record" : "auto"; } catch {}
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    ctx.onstatechange = () => { if (ctx && ctx.state !== "running") ctx.resume().catch(() => {}); };
+    if (!auto) try { speechSynthesis.speak(new SpeechSynthesisUtterance("")); } catch {} // iOS: the fallback voice needs one tap
     if (auto) {
       // After a reload there's no click, so the browser may keep sound off. Give it a second, then fall back to Start.
       await Promise.race([ctx.resume(), new Promise((r) => setTimeout(r, 1000))]);
       if (ctx.state !== "running") {
-        ctx.close().catch(() => {}); ctx = null; $("startBtn").disabled = false;
+        ctx.close().catch(() => {}); ctx = null; $("startBtn").disabled = $("driveBtn").disabled = false;
         $("startNote").textContent = "Reloaded with an update. Tap Start to turn sound and the mic back on.";
         return;
       }
@@ -659,24 +897,36 @@ async function start(auto = false) {
     workletNode.connect(sink).connect(ctx.destination);
     await openMic(true); // ask for the mic once now; it's released straight after and reopened only to listen
     micReady = true;
-    closeMic();
+    if (!driving()) closeMic();
   } catch (e) {
     closeMic(); micReady = false; micOn = false;
     $("startNote").innerHTML = "";
     $("startNote").append(Object.assign(document.createElement("span"), { className: "err", textContent: "Microphone unavailable: " + e.message + ". Answers will still be read aloud." }));
-    if (!ctx) { $("startBtn").disabled = false; return; }
+    if (!ctx) { $("startBtn").disabled = $("driveBtn").disabled = false; return; }
   }
   started = true; wasPrimary = true;
   $("startOverlay").hidden = true;
-  loadAck();
+  loadPhrases();
+  outbox = (await disk("getAll")) || []; outbox.sort((a, b) => a.at - b.at); renderOutbox();
+  keepAlive();
   renderToggles(); renderHistory();
   await api("claim", { client: CID }).then((r) => { isPrimary = r.primary === CID; renderPrimary(); }).catch(() => {});
   setState("idle");
-  playIfUnheard();
+  playIfUnheard(true);
+  if (driving() && S === "idle") listen(undefined, true);
 }
 
 // ---- controls -----------------------------------------------------------------------------------------------------
-$("startBtn").onclick = () => start();
+$("startBtn").onclick = () => { if (driving()) { mode = "handsfree"; store.set("mode", mode); } start(); };
+$("driveBtn").onclick = () => { mode = "drive"; store.set("mode", mode); micOn = voiceOn = true; store.set("mic", true); start(); };
+// Driving: the whole panel is the button.
+$("stage").addEventListener("click", (e) => {
+  if (!driving() || !started || e.target.closest("button, textarea")) return;
+  if (S === "playing") $("skipBtn").click();
+  else if (S === "hearing") speechEnded();
+  else if (["idle", "blocked"].includes(S)) talkAgain();
+});
+function talkAgain() { if (!micOn) { micOn = true; store.set("mic", true); renderToggles(); } listen(undefined, true); }
 $("claimBtn").onclick = () => api("claim", { client: CID }).catch(() => {});
 $("micBtn").onclick = () => {
   micOn = !micOn; store.set("mic", micOn); renderToggles();
@@ -684,14 +934,14 @@ $("micBtn").onclick = () => {
   else if (!micOn && S === "countdown") { abortRec(); stopCaptions(); }
   else setState(S);
 };
-$("voiceBtn").onclick = () => { voiceOn = !voiceOn; store.set("voice", voiceOn); renderToggles(); if (!voiceOn && S === "playing") { stopPlayback(); afterPlay(gen); } };
-$("skipBtn").onclick = () => { stopPlayback(); afterPlay(gen); };
+$("voiceBtn").onclick = () => { voiceOn = !voiceOn; store.set("voice", voiceOn); renderToggles(); if (!voiceOn && S === "playing") { gen++; stopPlayback(); afterPlay(gen); } };
+$("skipBtn").onclick = () => { gen++; stopPlayback(); afterPlay(gen); };
 $("replayBtn").onclick = () => current && play(current);
 $("stopListenBtn").onclick = () => stopListening("Stopped listening. Tap Talk to reply.");
 $("sendBtn").onclick = () => sendDraft();
 $("cancelBtn").onclick = () => {
   if (S === "blocked" && !draftText) { setState("idle"); if (queue.length) play(queue.shift()); return; }
-  if (S === "hearing" && !appending) return stopListening("Cancelled. Tap Talk to reply.");
+  if (S === "hearing" && !appending) return driving() ? listen() : stopListening("Cancelled. Tap Talk to reply.");
   cancelDraft();
 };
 $("draft").addEventListener("focus", () => { if (S === "countdown") { cdPaused = true; note("Paused while you edit. Send now when ready."); } });
@@ -701,10 +951,12 @@ $("draft").addEventListener("input", () => { draftText = $("draft").value; });
 // The mic opens on press (it is closed between turns), so a press that ends before it's open counts as a tap.
 let talkPressed = false;
 async function talkDown() {
+  if (driving() && !micOn && micReady) return talkAgain();
   if (!micReady || !micOn) return;
   if (S === "hearing") { heldAt = 0; return speechEnded(); } // "Done talking"
   talkPressed = true;
   if (S !== "listening") { await listen(); if (S !== "listening") return; }
+  armAt = 0;
   heldAt = performance.now(); held = talkPressed; $("talkBtn").classList.toggle("held", held);
   speechBegan(performance.now());
 }
@@ -724,8 +976,11 @@ document.addEventListener("keydown", (e) => { if (e.code === "Space" && !e.repea
 document.addEventListener("keyup", (e) => { if (e.code === "Space" && !typing(e) && started) { e.preventDefault(); talkUp(); } });
 
 $("modeBtn").onclick = () => {
-  mode = mode === "ptt" ? "handsfree" : "ptt"; store.set("mode", mode); renderToggles();
-  if (mode === "ptt" && S === "listening") stopListening();
+  mode = { handsfree: "ptt", ptt: "drive", drive: "handsfree" }[mode]; store.set("mode", mode); renderToggles();
+  if (wake && !driving()) wake.release().catch(() => {});
+  renderWake();
+  if (driving() && started && S === "idle") listen();
+  else if (!driving() && S === "listening") stopListening();
   else setState(S);
 };
 
@@ -745,6 +1000,9 @@ $("setBtn").onclick = async () => {
     for (const s of sessions) sel.append(new Option(`${s.label} · seen ${when(Date.parse(s.lastSeen))}`, s.sessionId, false, s.linked));
     if (link && !sessions.some((s) => s.linked)) sel.prepend(new Option(link.label, link.sessionId, true, true));
   } catch (e) { $("setErr").textContent = e.message; }
+  const ms = $("micSelect"); ms.textContent = ""; ms.append(new Option("Automatic (driving: this Mac's own)", ""));
+  for (const d of (await navigator.mediaDevices?.enumerateDevices().catch(() => [])) || [])
+    if (d.kind === "audioinput" && d.label && d.deviceId !== "default") ms.append(new Option(d.label, d.deviceId, false, d.deviceId === store.get("micDevice", "")));
   f.silenceMs.value = settings.silenceMs / 1000; f.countdownMs.value = settings.countdownMs / 1000; f.listenWindowMs.value = settings.listenWindowMs / 1000;
   f.sensitivity.value = settings.sensitivity; f.liveCaptions.checked = !!settings.liveCaptions;
   $("settings").showModal();
@@ -765,6 +1023,7 @@ $("setSave").onclick = async (e) => {
     const r = await api("settings", body);
     if (!r.ok) { $("setErr").textContent = r.reason; return; }
     settings = { ...settings, ...r.settings };
+    if (f.mic.value !== store.get("micDevice", "")) { store.set("micDevice", f.mic.value); closeMic(); if (S === "listening") listen(); }
     if (!settings.liveCaptions) stopCaptions();
     $("settings").close();
   } catch (err) { $("setErr").textContent = err.message; }

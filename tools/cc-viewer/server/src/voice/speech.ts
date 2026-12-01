@@ -25,5 +25,9 @@ export interface SpeechRecognizer {
   transcribe(
     audio: Blob,
     ext: string,
-  ): Promise<{ ok: true; text: string; model: string } | { ok: false; reason: string }>;
+  ): Promise<
+    | { ok: true; text: string; model: string }
+    /** `transient`: no network, a timeout, a busy service. The same recording can be tried again. */
+    | { ok: false; reason: string; transient: boolean }
+  >;
 }

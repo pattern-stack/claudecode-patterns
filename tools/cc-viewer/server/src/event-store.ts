@@ -95,6 +95,13 @@ CREATE INDEX IF NOT EXISTS idx_transcript_session_index
   ON transcript_entries(session_id, line_index);
 `;
 
+// The folder the session started in: its first hook's cwd. Later hooks follow the shell into subfolders.
+const SESSION_CWD = (id: string) => `(
+  SELECT cc_cwd FROM events
+  WHERE cc_session_id = ${id} AND cc_cwd IS NOT NULL
+  ORDER BY timestamp LIMIT 1
+)`;
+
 const TARGET_SCHEMA_VERSION = 2;
 
 export class EventStore {
@@ -103,6 +110,7 @@ export class EventStore {
   private readonly _recentStmt: Statement;
   private readonly _sessionEventsStmt: Statement;
   private readonly _sessionListStmt: Statement;
+  private readonly _sessionStmt: Statement;
   private readonly _deleteByDateStmt: Statement;
   private readonly _deleteByCapStmt: Statement;
   private readonly _appendTranscriptStmt: Statement;
@@ -138,18 +146,40 @@ export class EventStore {
       ORDER BY timestamp ASC, id ASC
     `);
 
+    // idx_events_cc_session (cc_session_id, timestamp) answers these by seeking: one hop per session, never a scan of
+    // every event (which took 40 s at 35 GB and froze the server). cc_session_id is only set on hook events.
     this._sessionListStmt = this._db.prepare(`
+      WITH RECURSIVE ids(id) AS (
+        SELECT (SELECT cc_session_id FROM events
+                WHERE cc_session_id IS NOT NULL ORDER BY cc_session_id LIMIT 1)
+        UNION ALL
+        SELECT (SELECT cc_session_id FROM events
+                WHERE cc_session_id > ids.id ORDER BY cc_session_id LIMIT 1)
+        FROM ids WHERE ids.id IS NOT NULL
+      ),
+      latest AS (
+        SELECT id, (SELECT MAX(timestamp) FROM events WHERE cc_session_id = ids.id) AS lastSeen
+        FROM ids WHERE id IS NOT NULL
+        ORDER BY lastSeen DESC
+        LIMIT ?
+      )
       SELECT
-        cc_session_id    AS sessionId,
-        MAX(cc_cwd)      AS cwd,
-        MIN(timestamp)   AS firstSeen,
-        MAX(timestamp)   AS lastSeen,
-        COUNT(*)         AS eventCount
-      FROM events
-      WHERE type = 'claude_code.hook' AND cc_session_id IS NOT NULL
-      GROUP BY cc_session_id
+        id AS sessionId,
+        ${SESSION_CWD("latest.id")} AS cwd,
+        (SELECT MIN(timestamp) FROM events WHERE cc_session_id = latest.id) AS firstSeen,
+        lastSeen,
+        (SELECT COUNT(*) FROM events WHERE cc_session_id = latest.id) AS eventCount
+      FROM latest
       ORDER BY lastSeen DESC
-      LIMIT ?
+    `);
+
+    this._sessionStmt = this._db.prepare(`
+      SELECT
+        ${SESSION_CWD("$id")} AS cwd,
+        timestamp AS lastSeen,
+        cc_hook_name AS lastHook
+      FROM events WHERE cc_session_id = $id
+      ORDER BY timestamp DESC, id DESC LIMIT 1
     `);
 
     this._deleteByDateStmt = this._db.prepare(`DELETE FROM events WHERE timestamp < ?`);
@@ -232,6 +262,21 @@ export class EventStore {
       lastSeen: r.lastSeen,
       eventCount: r.eventCount,
     }));
+  }
+
+  /** One session by id, without listing the rest. */
+  session(sessionId: string): {
+    sessionId: string;
+    cwd: string | null;
+    lastSeen: string;
+    lastHook: string | null;
+  } | null {
+    const r = this._sessionStmt.get({ $id: sessionId }) as {
+      cwd: string | null;
+      lastSeen: string;
+      lastHook: string | null;
+    } | null;
+    return r ? { sessionId, ...r } : null;
   }
 
   purgeOlderThanDays(days: number): number {

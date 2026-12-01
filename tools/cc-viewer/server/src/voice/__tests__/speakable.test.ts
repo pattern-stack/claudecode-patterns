@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { speakable } from "../speakable.js";
+import { speakable, speechParts } from "../speakable.js";
 
 describe("speakable", () => {
   test("drops markup, code and link targets", () => {
@@ -20,5 +20,19 @@ describe("speakable", () => {
     const s = speakable("One sentence here. ".repeat(100), 200);
     expect(s.length).toBeLessThan(240);
     expect(s.endsWith("here. The rest is on screen.")).toBe(true);
+  });
+});
+
+describe("speechParts", () => {
+  test("cuts at sentence ends and loses nothing", () => {
+    const s = Array.from({ length: 40 }, (_, i) => `Sentence number ${i} says a little more.`).join(" ");
+    const parts = speechParts(s, 200);
+    expect(parts.length).toBeGreaterThan(5);
+    expect(parts.every((p) => p.length <= 200)).toBe(true);
+    expect(parts.join(" ")).toBe(s);
+  });
+  test("a short answer is one part; nothing is none", () => {
+    expect(speechParts("Done. Shall I push?")).toEqual(["Done. Shall I push?"]);
+    expect(speechParts("")).toEqual([]);
   });
 });

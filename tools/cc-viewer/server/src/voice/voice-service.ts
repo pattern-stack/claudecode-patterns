@@ -16,7 +16,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { SessionInput } from "../input/index.js";
-import { speakable } from "./speakable.js";
+import { speakable, speechParts } from "./speakable.js";
 import type { SpeechRecognizer, SpeechSynthesizer, VoiceProfile } from "./speech.js";
 
 /** The one Claude Code session the voice page talks to. Chosen from sessions the viewer already knows. */
@@ -38,6 +38,8 @@ export interface VoiceEntry {
   readonly speech?: string;
   /** An answer whose audio can be fetched (a synthesizer is configured). */
   readonly audio?: boolean;
+  /** The speech, cut at sentence ends: one clip each, so a long answer starts as soon as the first is made. */
+  readonly parts?: string[];
   readonly replyId?: string;
 }
 
@@ -52,8 +54,9 @@ export interface VoiceSettings {
 
 export type LinkStatus = "idle" | "working" | "waiting" | "ended" | "unknown";
 
-/** The viewer's session registry (EventStore.sessions). */
+/** The viewer's session registry (EventStore). `session` looks one up without listing the rest. */
 export interface SessionDirectory {
+  session(id: string): { sessionId: string; cwd: string | null; lastHook?: string | null } | null;
   sessions(limit: number): { sessionId: string; cwd: string | null; lastSeen: string }[];
 }
 
@@ -71,8 +74,33 @@ export interface VoiceDeps {
 }
 
 export type ReplyResult =
-  | { ok: true; entry?: VoiceEntry; duplicate?: boolean; adapter?: string }
-  | { ok: false; reason: string; status?: number };
+  | { ok: true; entry?: VoiceEntry; duplicate?: boolean; adapter?: string; working?: boolean }
+  /** `retry`: nothing was typed, so sending the same replyId again is safe. False when it may have arrived. */
+  | { ok: false; reason: string; status?: number; say: PhraseName; retry: boolean };
+
+/**
+ * What the page says on its own, as clips in the answer voice. The page loads them all at Start, so it can still speak
+ * when the connection is gone.
+ */
+export const PHRASES = {
+  ack: "Got it.",
+  queued: "Got it. Claude is still working, so it's queued.",
+  offline: "No connection. I kept that, and I'll send it when we're back.",
+  later: "No internet right now. I kept what you said, and I'll send it when it's back.",
+  lost: "Lost the connection. Reconnecting.",
+  back: "Connected again.",
+  blocked:
+    "Claude is waiting on a question on the Mac, so that isn't sent. I kept it, and I'll keep trying.",
+  gone: "That session isn't open in a terminal, so that isn't sent. I kept it, and I'll keep trying.",
+  unlinked: "No session is linked. I kept that.",
+  unsure: "I'm not sure that arrived. Ask Claude before you say it again.",
+  unclear: "Sorry, I couldn't make that out. Say it again.",
+  cancelled: "Cancelled.",
+  muted: "Stopped listening. Tap Talk to start again.",
+  gaveup: "I couldn't send something you said. It's on the page.",
+  nothing: "Nothing to repeat yet.",
+} as const;
+export type PhraseName = keyof typeof PHRASES;
 
 export const DEFAULT_SETTINGS: VoiceSettings = {
   silenceMs: 1700,
@@ -83,7 +111,7 @@ export const DEFAULT_SETTINGS: VoiceSettings = {
 };
 const SETTING_KEYS = Object.keys(DEFAULT_SETTINGS) as (keyof VoiceSettings)[];
 const KEEP = 30; // answers + replies kept (and answer clips)
-const MAX_REPLY = 4000;
+const MAX_REPLY = 8000; // about eight minutes of talking
 const DEFAULT_PREFIX = "[voice] ";
 
 const HOOK_STATUS: Record<string, LinkStatus> = {
@@ -122,9 +150,8 @@ export class VoiceService {
   private settings: VoiceSettings;
   private history: VoiceEntry[];
   private seq: number;
-  private readonly clips = new Map<number, Promise<Uint8Array | null>>();
-  private ackClip: Promise<Uint8Array | null> | null = null;
-  private readonly sending = new Set<string>();
+  private readonly clips = new Map<string, Promise<Uint8Array | null>>();
+  private readonly sending = new Map<string, Promise<ReplyResult>>();
   private readonly clients = new Map<string, Client>();
   private claimed = "";
 
@@ -133,7 +160,7 @@ export class VoiceService {
     this.audioDir = path.join(this.dir, "audio");
     mkdirSync(this.audioDir, { recursive: true, mode: 0o700 });
     this.prefix = deps.replyPrefix?.trim() ? deps.replyPrefix : DEFAULT_PREFIX;
-    this.maxSpeech = deps.maxSpeechChars ?? 1200;
+    this.maxSpeech = deps.maxSpeechChars ?? 4000;
     this.log = deps.log ?? (() => {});
     this.link = this.read<VoiceLink | null>("link.json", null);
     this.settings = {
@@ -141,6 +168,7 @@ export class VoiceService {
       ...this.read<Partial<VoiceSettings>>("settings.json", {}),
     };
     this.history = this.read<VoiceEntry[]>("history.json", []);
+    this.status = this.lastKnownStatus();
     this.seq = this.history.reduce((m, e) => Math.max(m, e.id), 0);
   }
 
@@ -155,6 +183,13 @@ export class VoiceService {
       this.status = next;
       this.broadcast("status", this.linkView());
     }
+    if (e.hookName === "StopFailure") {
+      // Nobody is looking at the screen: a turn that died must be heard, or the wait never ends.
+      const why = e.payload?.last_assistant_message;
+      this.announce(
+        `Claude's turn stopped on an error. ${typeof why === "string" ? why.slice(0, 160) : ""} Say carry on to try again.`,
+      );
+    }
     if (e.hookName === "Stop") {
       const text = e.payload?.last_assistant_message;
       if (typeof text === "string" && text.trim()) this.announce(text.trim());
@@ -165,12 +200,14 @@ export class VoiceService {
   /** Record an answer for the linked session and push it to the pages. Audio is made on first request. */
   announce(text: string): VoiceEntry | null {
     if (!this.link) return null;
+    const speech = speakable(text, this.maxSpeech);
     const entry = this.record({
       kind: "answer",
       sessionId: this.link.sessionId,
       text,
-      speech: speakable(text, this.maxSpeech),
+      speech,
       audio: !!this.deps.synth,
+      parts: speechParts(speech),
     });
     this.broadcast("answer", { ...entry, primary: this.primary() });
     if (entry.audio && this.clients.size) void this.audio(entry.id); // start synthesis before the page asks
@@ -178,46 +215,46 @@ export class VoiceService {
     return entry;
   }
 
-  /** The answer's mp3: from disk, or synthesized once (concurrent requests share one call). */
-  audio(id: number): Promise<Uint8Array | null> {
-    const file = path.join(this.audioDir, `${id}.mp3`);
-    if (existsSync(file)) return Promise.resolve(new Uint8Array(readFileSync(file)));
+  /** One part of an answer's mp3: from disk, or synthesized once (concurrent requests share one call). */
+  audio(id: number, part = 0): Promise<Uint8Array | null> {
     const entry = this.history.find((h) => h.id === id && h.kind === "answer");
-    const synth = this.deps.synth;
-    if (!entry || !synth) return Promise.resolve(null);
-    let p = this.clips.get(id);
-    if (!p) {
-      p = synth.synth(entry.speech ?? entry.text, this.deps.profile).then((r) => {
-        this.clips.delete(id);
-        if (!r.ok) {
-          this.log(`voice: synthesis failed for #${id}: ${r.reason}`);
-          return null;
-        }
-        if (this.history.some((h) => h.id === id)) writeFileSync(file, r.mp3);
-        return r.mp3;
-      });
-      this.clips.set(id, p);
-    }
-    return p;
+    const text = entry && (entry.parts ?? [entry.speech ?? entry.text])[part];
+    if (!text) return Promise.resolve(null);
+    const name = part ? `${id}-${part}.mp3` : `${id}.mp3`;
+    return this.clip(path.join(this.audioDir, name), text, () =>
+      this.history.some((h) => h.id === id),
+    );
   }
 
-  /** "Got it." in the answer voice, made once per voice profile. */
-  ack(): Promise<Uint8Array | null> {
-    const synth = this.deps.synth;
-    if (!synth) return Promise.resolve(null);
+  /** One of PHRASES in the answer voice, made once per voice profile. */
+  phrase(name: string): Promise<Uint8Array | null> {
+    if (!Object.hasOwn(PHRASES, name)) return Promise.resolve(null);
+    const text = PHRASES[name as PhraseName];
     const key = createHash("sha256")
-      .update(JSON.stringify(this.deps.profile))
+      .update(JSON.stringify([this.deps.profile, text]))
       .digest("hex")
       .slice(0, 12);
-    const file = path.join(this.dir, `ack-${key}.mp3`);
+    return this.clip(path.join(this.dir, `phrase-${name}-${key}.mp3`), text);
+  }
+
+  private clip(file: string, text: string, keep = () => true): Promise<Uint8Array | null> {
     if (existsSync(file)) return Promise.resolve(new Uint8Array(readFileSync(file)));
-    this.ackClip ??= synth.synth("Got it.", this.deps.profile).then((r) => {
-      this.ackClip = null;
-      if (!r.ok) return null;
-      writeFileSync(file, r.mp3);
-      return r.mp3;
-    });
-    return this.ackClip;
+    const synth = this.deps.synth;
+    if (!synth) return Promise.resolve(null);
+    let p = this.clips.get(file);
+    if (!p) {
+      p = synth.synth(text, this.deps.profile).then((r) => {
+        this.clips.delete(file);
+        if (!r.ok) {
+          this.log(`voice: synthesis failed for ${path.basename(file)}: ${r.reason}`);
+          return null;
+        }
+        if (keep()) writeFileSync(file, r.mp3);
+        return r.mp3;
+      });
+      this.clips.set(file, p);
+    }
+    return p;
   }
 
   transcribe(audio: Blob, ext: string) {
@@ -225,37 +262,55 @@ export class VoiceService {
       return Promise.resolve({
         ok: false as const,
         reason: "no speech-to-text configured on the host",
+        transient: false,
       });
     return this.deps.recognizer.transcribe(audio, ext);
   }
 
   // ---- in: replies through the input port --------------------------------------------------------------------
-  async takeReply(raw: string, replyId: string): Promise<ReplyResult> {
+  /** Idempotent by replyId: a phone that lost the answer to its first try asks again and gets the same outcome. */
+  takeReply(raw: string, replyId: string): Promise<ReplyResult> {
+    if (this.history.some((h) => h.replyId === replyId))
+      return Promise.resolve({ ok: true, duplicate: true });
+    let p = this.sending.get(replyId);
+    if (!p) {
+      p = this.sendReply(raw, replyId).finally(() => this.sending.delete(replyId));
+      this.sending.set(replyId, p);
+    }
+    return p;
+  }
+
+  private async sendReply(raw: string, replyId: string): Promise<ReplyResult> {
     const link = this.link;
-    if (!link) return { ok: false, reason: "No session is linked. Pick one in Settings." };
+    if (!link)
+      return {
+        ok: false,
+        reason: "No session is linked. Pick one in Settings.",
+        say: "unlinked",
+        retry: true,
+      };
     // biome-ignore lint/suspicious/noControlCharactersInRegex: removing control characters is the point
     const clean = raw
       .replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
       .replace(/\s+/g, " ")
       .trim();
-    if (!clean) return { ok: false, reason: "Nothing to send." };
-    if (this.sending.has(replyId) || this.history.some((h) => h.replyId === replyId))
-      return { ok: true, duplicate: true };
-    this.sending.add(replyId);
-    try {
-      const text = (this.prefix + clean).slice(0, MAX_REPLY);
-      const r = await this.deps.input.deliver(
-        { sessionId: link.sessionId, cwd: link.cwd ?? undefined },
-        text,
-        true,
-      );
-      if (!r.ok) return { ok: false, reason: r.error, status: r.status };
-      const entry = this.record({ kind: "reply", sessionId: link.sessionId, text: clean, replyId });
-      this.broadcast("reply", entry);
-      return { ok: true, entry, adapter: r.adapter };
-    } finally {
-      this.sending.delete(replyId);
+    if (!clean) return { ok: false, reason: "Nothing to send.", say: "unclear", retry: false };
+    const text = (this.prefix + clean).slice(0, MAX_REPLY);
+    const r = await this.deps.input.deliver(
+      { sessionId: link.sessionId, cwd: link.cwd ?? undefined },
+      text,
+      true,
+    );
+    if (!r.ok) {
+      this.log(`voice: reply refused (${r.adapter} ${r.status}): ${r.error}`);
+      // Found but not ready, or not found: nothing was typed. Anything else may have arrived, so never again by itself.
+      const say = r.status === 423 ? "blocked" : r.status === 404 ? "gone" : "unsure";
+      return { ok: false, reason: r.error, status: r.status, say, retry: say !== "unsure" };
     }
+    const entry = this.record({ kind: "reply", sessionId: link.sessionId, text: clean, replyId });
+    this.broadcast("reply", entry);
+    this.log(`voice: reply typed in (${clean.length} chars${r.working ? ", queued" : ""})`);
+    return { ok: true, entry, adapter: r.adapter, working: r.working };
   }
 
   // ---- the link ------------------------------------------------------------------------------------------------
@@ -271,7 +326,7 @@ export class VoiceService {
   }
 
   setLink(sessionId: string): { ok: true; link: VoiceLink } | { ok: false; reason: string } {
-    const known = this.deps.sessions?.sessions(500).find((s) => s.sessionId === sessionId);
+    const known = this.deps.sessions?.session(sessionId);
     if (!known) return { ok: false, reason: "The dashboard doesn't know that session." };
     this.link = {
       sessionId,
@@ -279,12 +334,19 @@ export class VoiceService {
       label: labelFor(sessionId, known.cwd),
       linkedAt: Date.now(),
     };
-    this.status = "unknown";
+    this.status = this.lastKnownStatus();
     this.write("link.json", this.link);
     this.broadcast("link", this.linkView());
     this.broadcast("history", this.linkHistory());
     this.log(`voice: linked to ${this.link.label}`);
     return { ok: true, link: this.link };
+  }
+
+  /** Before the next hook arrives (a restart, a new link): what the session's last recorded one said. */
+  private lastKnownStatus(): LinkStatus {
+    if (!this.link) return "unknown";
+    const hook = this.deps.sessions?.session(this.link.sessionId)?.lastHook;
+    return (hook && HOOK_STATUS[hook]) || "unknown";
   }
 
   linkView() {
@@ -326,9 +388,14 @@ export class VoiceService {
     const id = clientId || randomBytes(6).toString("hex");
     const enc = new TextEncoder();
     let timer: ReturnType<typeof setInterval> | undefined;
+    let client: Client | undefined;
     const close = () => {
       if (timer) clearInterval(timer);
-      if (this.clients.delete(id)) this.announcePrimary();
+      // A phone that dropped off reconnects under the same id long before its dead stream is noticed; that late close
+      // must not take the new stream with it.
+      if (this.clients.get(id) !== client) return;
+      this.clients.delete(id);
+      this.announcePrimary();
     };
     const stream = new ReadableStream<Uint8Array>({
       start: (ctrl) => {
@@ -339,7 +406,8 @@ export class VoiceService {
             // closed
           }
         };
-        this.clients.set(id, { id, since: Date.now(), send });
+        client = { id, since: Date.now(), send };
+        this.clients.set(id, client);
         send("hello", {
           client: id,
           settings: this.settings,
@@ -395,9 +463,9 @@ export class VoiceService {
     const entry: VoiceEntry = { id: ++this.seq, ts: Date.now(), ...e };
     this.history = [...this.history, entry].slice(-KEEP);
     this.write("history.json", this.history);
-    const keep = new Set(this.history.filter((h) => h.kind === "answer").map((h) => `${h.id}.mp3`));
+    const keep = new Set(this.history.filter((h) => h.kind === "answer").map((h) => h.id));
     for (const f of readdirSync(this.audioDir))
-      if (!keep.has(f)) rmSync(path.join(this.audioDir, f), { force: true });
+      if (!keep.has(Number.parseInt(f, 10))) rmSync(path.join(this.audioDir, f), { force: true });
     return entry;
   }
 

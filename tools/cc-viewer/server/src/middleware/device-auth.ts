@@ -4,6 +4,8 @@
  * - **This machine** — a loopback peer that also names a loopback Host (localhost / 127.0.0.1 / [::1]). Hooks, the
  *   bridge and the browser on the host need nothing else. Requiring the loopback Host stops a DNS-rebinding page
  *   (evil.example resolving to 127.0.0.1) from passing as local.
+ *   A request a proxy passed on (Caddy, `tailscale serve`) also arrives from loopback, and its Host is whatever the
+ *   far client wrote, so anything carrying a forwarding header is never local: it needs the key.
  * - **A paired device** — sends the key as the `ccv_key` cookie (browsers) or the `X-Viewer-Key` header (scripts,
  *   hooks on other machines). See pairing.ts.
  * - Everyone else gets 401 (a page navigation is sent to /pair instead).
@@ -37,8 +39,11 @@ function peerAddress(c: Context): string {
 const isLoopbackAddress = (addr: string): boolean =>
   addr === "::1" || addr.startsWith("127.") || addr.startsWith("::ffff:127.");
 
-/** The request comes from this machine and names it as such. */
+const FORWARDED = ["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded", "via"];
+
+/** The request comes from this machine, not through a proxy on it, and names it as such. */
 export function isLocal(c: Context): boolean {
+  if (FORWARDED.some((h) => c.req.header(h) !== undefined)) return false;
   return isLoopbackAddress(peerAddress(c)) && LOOPBACK_HOST.test(c.req.header("host") ?? "");
 }
 

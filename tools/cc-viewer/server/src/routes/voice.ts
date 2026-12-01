@@ -5,10 +5,11 @@
  *   GET  /voice                     the page
  *   GET  /admin/voice/events        SSE for one page: hello, primary, answer, reply, history, link, status, settings, reload
  *   POST /admin/voice/claim         { client } → this page plays and listens
- *   GET  /admin/voice/audio/:id     an answer's mp3 (made on first request)
- *   GET  /admin/voice/ack           "Got it." in the answer voice
+ *   GET  /admin/voice/audio/:id     an answer's mp3 (made on first request); ?part=n for the rest of a long one
+ *   GET  /admin/voice/phrase        the names of the page's own phrases; /phrase/:name one as mp3
  *   POST /admin/voice/transcribe    audio body → { ok, text, model } | { ok: false, reason }
- *   POST /admin/voice/reply         { text, replyId } → typed into the linked session (SessionInput port)
+ *   POST /admin/voice/reply         { text, replyId } → typed into the linked session (SessionInput port); working=true: queued
+ *                                   mid-turn; retry=true: refused before typing, safe to send again
  *   GET  /admin/voice/sessions      sessions the dashboard knows (the only link targets)
  *   POST /admin/voice/link          { session_id } → link the page to that session
  *   GET|POST /admin/voice/settings  the page's listening settings
@@ -17,7 +18,7 @@
  */
 
 import { Hono } from "hono";
-import type { VoiceService } from "../voice/index.js";
+import { PHRASES, type VoiceService } from "../voice/index.js";
 // With `type: "text"` Bun inlines the file as a string (and embeds it in the compiled binary); Bun's own typings
 // describe .html imports as HTML bundles, hence the cast.
 import pageFile from "../voice/page.html" with { type: "text" };
@@ -60,16 +61,18 @@ export function voiceRoutes(voice: VoiceService): Hono {
   });
 
   app.get("/admin/voice/audio/:id", async (c) => {
-    const mp3 = await voice.audio(Number.parseInt(c.req.param("id"), 10));
+    const part = Number.parseInt(c.req.query("part") ?? "0", 10) || 0;
+    const mp3 = await voice.audio(Number.parseInt(c.req.param("id"), 10), part);
     return mp3
       ? c.body(new Uint8Array(mp3), 200, { "Content-Type": "audio/mpeg", ...NO_STORE })
       : c.json({ error: "no audio for that answer" }, 404);
   });
 
-  app.get("/admin/voice/ack", async (c) => {
-    const mp3 = await voice.ack();
+  app.get("/admin/voice/phrase", (c) => c.json({ phrases: PHRASES }));
+  app.get("/admin/voice/phrase/:name", async (c) => {
+    const mp3 = await voice.phrase(c.req.param("name"));
     return mp3
-      ? c.body(new Uint8Array(mp3), 200, { "Content-Type": "audio/mpeg" })
+      ? c.body(new Uint8Array(mp3), 200, { "Content-Type": "audio/mpeg", ...NO_STORE })
       : c.json({ error: "no clip" }, 404);
   });
 

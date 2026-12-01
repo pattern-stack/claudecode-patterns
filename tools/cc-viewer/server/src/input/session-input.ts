@@ -30,6 +30,8 @@ export type DeliverResult =
       readonly adapter: string;
       readonly terminalId: string | null;
       readonly matched: number | null;
+      /** The session was mid-turn, so Claude Code queued the text and reads it at its next step. */
+      readonly working?: boolean;
     }
   | {
       readonly ok: false;

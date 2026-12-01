@@ -31,3 +31,18 @@ export function speakable(markdown: string, maxChars = 1200): string {
   );
   return `${(end > maxChars / 2 ? cut.slice(0, end + 1) : cut).trim()} The rest is on screen.`;
 }
+
+/** Cut speech at sentence ends into parts of about `size` characters: the first is made and playing in seconds. */
+export function speechParts(speech: string, size = 450): string[] {
+  const parts: string[] = [];
+  let cur = "";
+  for (const sentence of speech.split(/(?<=[.!?:]["')]?)\s+|\n+/)) {
+    if (cur && cur.length + sentence.length + 1 > size) {
+      parts.push(cur);
+      cur = "";
+    }
+    cur = cur ? `${cur} ${sentence}` : sentence;
+  }
+  if (cur.trim()) parts.push(cur);
+  return parts;
+}
