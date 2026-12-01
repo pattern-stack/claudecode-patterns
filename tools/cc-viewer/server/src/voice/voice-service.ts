@@ -210,7 +210,10 @@ export class VoiceService {
       parts: speechParts(speech),
     });
     this.broadcast("answer", { ...entry, primary: this.primary() });
-    if (entry.audio && this.clients.size) void this.audio(entry.id); // start synthesis before the page asks
+    if (entry.audio && this.clients.size) {
+      void this.audio(entry.id); // start before the page asks
+      void this.audio(entry.id, 1);
+    }
     this.log(`voice: answer #${entry.id} (${text.length} chars) -> ${this.clients.size} page(s)`);
     return entry;
   }
@@ -231,7 +234,7 @@ export class VoiceService {
     if (!Object.hasOwn(PHRASES, name)) return Promise.resolve(null);
     const text = PHRASES[name as PhraseName];
     const key = createHash("sha256")
-      .update(JSON.stringify([this.deps.profile, text]))
+      .update(JSON.stringify([this.deps.profile, this.deps.synth?.name, text]))
       .digest("hex")
       .slice(0, 12);
     return this.clip(path.join(this.dir, `phrase-${name}-${key}.mp3`), text);
@@ -249,8 +252,8 @@ export class VoiceService {
           this.log(`voice: synthesis failed for ${path.basename(file)}: ${r.reason}`);
           return null;
         }
-        if (keep()) writeFileSync(file, r.mp3);
-        return r.mp3;
+        if (keep()) writeFileSync(file, r.audio);
+        return r.audio;
       });
       this.clips.set(file, p);
     }

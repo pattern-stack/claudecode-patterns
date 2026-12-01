@@ -41,11 +41,11 @@ export function openAiSynthesizer(key: string, fetchImpl: typeof fetch = fetch):
             response_format: "mp3",
           }),
           // A part is a few sentences and takes about 3 s. Past this the page says it in the browser's own voice.
-          signal: AbortSignal.timeout(15_000),
+          signal: AbortSignal.timeout(12_000),
         });
         if (!r.ok)
           return { ok: false, reason: `TTS HTTP ${r.status}: ${(await r.text()).slice(0, 160)}` };
-        return { ok: true, mp3: new Uint8Array(await r.arrayBuffer()) };
+        return { ok: true, audio: new Uint8Array(await r.arrayBuffer()) };
       } catch (e) {
         return { ok: false, reason: `TTS: ${(e as Error).message}` };
       }

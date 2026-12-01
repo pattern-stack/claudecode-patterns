@@ -416,7 +416,7 @@ async function listen(ms = settings.listenWindowMs, cue = false) {
   startRec(); resetCaption(); startCaptions();
   if (cue) chime("listen");
   // Bluetooth plays what we sent a moment late: don't let the mic take the end of Claude's answer for a reply.
-  armAt = driving() ? performance.now() + Math.min(1500, ((ctx.outputLatency || 0) + (ctx.baseLatency || 0)) * 1000) + (cue ? 450 : 250) : 0;
+  armAt = driving() ? performance.now() + Math.min(1500, ((ctx.outputLatency || 0) + (ctx.baseLatency || 0)) * 1000) + (cue ? 300 : 150) : 0;
 }
 function stopListening(msg) {
   gen++; abortRec(); stopCaptions(); held = false;
@@ -638,7 +638,7 @@ async function play(entry) {
   afterPlay(g);
 }
 async function fetchClip(path) {
-  const res = await fetch("/admin/voice/" + path, { signal: AbortSignal.timeout(20000) });
+  const res = await fetch("/admin/voice/" + path, { signal: AbortSignal.timeout(26000) });
   if (!res.ok) throw new Error("audio HTTP " + res.status);
   return await ctx.decodeAudioData(await res.arrayBuffer());
 }

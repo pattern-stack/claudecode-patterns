@@ -41,6 +41,10 @@ const extFor = (type: string) =>
 export function voiceRoutes(voice: VoiceService): Hono {
   const app = new Hono();
 
+  // Gemini's clips are wav, OpenAI's mp3, both cached under the same name.
+  const clipType = (b: Uint8Array) =>
+    b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 ? "audio/wav" : "audio/mpeg";
+
   app.get("/voice", (c) => c.html(pageHtml, 200, NO_STORE));
 
   app.get("/admin/voice/events", (c) => {
@@ -64,7 +68,7 @@ export function voiceRoutes(voice: VoiceService): Hono {
     const part = Number.parseInt(c.req.query("part") ?? "0", 10) || 0;
     const mp3 = await voice.audio(Number.parseInt(c.req.param("id"), 10), part);
     return mp3
-      ? c.body(new Uint8Array(mp3), 200, { "Content-Type": "audio/mpeg", ...NO_STORE })
+      ? c.body(new Uint8Array(mp3), 200, { "Content-Type": clipType(mp3), ...NO_STORE })
       : c.json({ error: "no audio for that answer" }, 404);
   });
 
@@ -72,7 +76,7 @@ export function voiceRoutes(voice: VoiceService): Hono {
   app.get("/admin/voice/phrase/:name", async (c) => {
     const mp3 = await voice.phrase(c.req.param("name"));
     return mp3
-      ? c.body(new Uint8Array(mp3), 200, { "Content-Type": "audio/mpeg", ...NO_STORE })
+      ? c.body(new Uint8Array(mp3), 200, { "Content-Type": clipType(mp3), ...NO_STORE })
       : c.json({ error: "no clip" }, 404);
   });
 

@@ -30,7 +30,7 @@ const synth: SpeechSynthesizer = {
   name: "fake",
   async synth(text) {
     synthCalls.push(text);
-    return { ok: true, mp3: new Uint8Array([1, 2, 3]) };
+    return { ok: true, audio: new Uint8Array([1, 2, 3]) };
   },
 };
 
