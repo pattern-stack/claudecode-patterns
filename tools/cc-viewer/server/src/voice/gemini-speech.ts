@@ -1,5 +1,6 @@
 /**
- * Gemini adapter for the speech-out port. Gemini answers with raw 24 kHz mono PCM; a WAV header makes it playable.
+ * Gemini adapter for the speech-out port. Gemini answers with 24 kHz mono PCM, bare or as a WAV file with a C2PA
+ * metadata chunk on the end; only the samples are kept (wav.ts), under one clean header.
  * The text is sent as is: Gemini reads a style instruction in front of it out loud too often to be worth it.
  */
 
@@ -7,6 +8,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { SpeechSynthesizer } from "./speech.js";
+import { pcmOf, wav } from "./wav.js";
 
 const API = "https://generativelanguage.googleapis.com/v1beta/models";
 
@@ -18,23 +20,6 @@ export function geminiKey(env: NodeJS.ProcessEnv = process.env): string {
   } catch {
     return "";
   }
-}
-
-export function wav(pcm: Uint8Array, rate = 24_000): Uint8Array {
-  const h = Buffer.alloc(44);
-  h.write("RIFF", 0);
-  h.writeUInt32LE(36 + pcm.length, 4);
-  h.write("WAVEfmt ", 8);
-  h.writeUInt32LE(16, 16);
-  h.writeUInt16LE(1, 20); // PCM
-  h.writeUInt16LE(1, 22); // mono
-  h.writeUInt32LE(rate, 24);
-  h.writeUInt32LE(rate * 2, 28);
-  h.writeUInt16LE(2, 32);
-  h.writeUInt16LE(16, 34);
-  h.write("data", 36);
-  h.writeUInt32LE(pcm.length, 40);
-  return new Uint8Array(Buffer.concat([h, pcm]));
 }
 
 interface GeminiReply {
@@ -70,11 +55,10 @@ export function geminiSynthesizer(
             reason: `Gemini HTTP ${r.status}: ${(await r.text()).slice(0, 160)}`,
           };
         const parts = ((await r.json()) as GeminiReply).candidates?.[0]?.content?.parts ?? [];
-        const pcm = Buffer.concat(
-          parts.map((p) => Buffer.from(p.inlineData?.data ?? "", "base64")),
-        );
+        const clips = parts.map((p) => pcmOf(Buffer.from(p.inlineData?.data ?? "", "base64")));
+        const pcm = Buffer.concat(clips.map((c) => c.pcm));
         if (!pcm.length) return { ok: false, reason: "Gemini sent no audio" };
-        return { ok: true, audio: wav(pcm) };
+        return { ok: true, audio: wav(pcm, clips[0]?.rate) };
       } catch (e) {
         return { ok: false, reason: `Gemini: ${(e as Error).message}` };
       }

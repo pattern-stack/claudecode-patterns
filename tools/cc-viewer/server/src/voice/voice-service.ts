@@ -18,6 +18,7 @@ import path from "node:path";
 import type { SessionInput } from "../input/index.js";
 import { speakable, speechParts } from "./speakable.js";
 import type { SpeechRecognizer, SpeechSynthesizer, VoiceProfile } from "./speech.js";
+import { cleanWav } from "./wav.js";
 
 /** The one Claude Code session the voice page talks to. Chosen from sessions the viewer already knows. */
 export interface VoiceLink {
@@ -241,7 +242,8 @@ export class VoiceService {
   }
 
   private clip(file: string, text: string, keep = () => true): Promise<Uint8Array | null> {
-    if (existsSync(file)) return Promise.resolve(new Uint8Array(readFileSync(file)));
+    // cleanWav: clips cached before wav.ts carry Gemini's metadata as noise at the end; mp3s pass through.
+    if (existsSync(file)) return Promise.resolve(cleanWav(new Uint8Array(readFileSync(file))));
     const synth = this.deps.synth;
     if (!synth) return Promise.resolve(null);
     let p = this.clips.get(file);
