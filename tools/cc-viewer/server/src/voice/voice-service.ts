@@ -17,7 +17,13 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import path from "node:path";
 import type { SessionInput } from "../input/index.js";
 import { speakable, speechParts } from "./speakable.js";
-import type { SpeechRecognizer, SpeechSynthesizer, VoiceProfile } from "./speech.js";
+import type {
+  SpeechKeyStatus,
+  SpeechKeyStore,
+  SpeechRecognizer,
+  SpeechSynthesizer,
+  VoiceProfile,
+} from "./speech.js";
 import { cleanWav } from "./wav.js";
 
 /** The one Claude Code session the voice page talks to. Chosen from sessions the viewer already knows. */
@@ -53,6 +59,15 @@ export interface VoiceSettings {
   readonly liveCaptions: boolean;
 }
 
+/** What the page needs to know about host speech, before anyone talks. Never carries the key. */
+export interface SpeechView {
+  /** Answers are spoken by the host's voice (else the browser's). */
+  readonly tts: boolean;
+  /** Replies are written down by the host (else only by the browser's recognition, where it has one). */
+  readonly stt: boolean;
+  readonly key: SpeechKeyStatus | null;
+}
+
 export type LinkStatus = "idle" | "working" | "waiting" | "ended" | "unknown";
 
 /** The viewer's session registry (EventStore). `session` looks one up without listing the rest. */
@@ -67,6 +82,8 @@ export interface VoiceDeps {
   readonly sessions?: SessionDirectory;
   readonly synth?: SpeechSynthesizer;
   readonly recognizer?: SpeechRecognizer;
+  /** OpenAI's key: speech-to-text needs it; speech out is ready while any of its voices is (see `ready`). */
+  readonly speechKey?: SpeechKeyStore;
   readonly profile: VoiceProfile;
   /** Put in front of every reply so Claude reads it as a transcript. Never empty. */
   readonly replyPrefix?: string;
@@ -207,7 +224,7 @@ export class VoiceService {
       sessionId: this.link.sessionId,
       text,
       speech,
-      audio: !!this.deps.synth,
+      audio: this.canSpeak(),
       parts: speechParts(speech),
     });
     this.broadcast("answer", { ...entry, primary: this.primary() });
@@ -245,7 +262,7 @@ export class VoiceService {
     // cleanWav: clips cached before wav.ts carry Gemini's metadata as noise at the end; mp3s pass through.
     if (existsSync(file)) return Promise.resolve(cleanWav(new Uint8Array(readFileSync(file))));
     const synth = this.deps.synth;
-    if (!synth) return Promise.resolve(null);
+    if (!synth || !this.canSpeak()) return Promise.resolve(null);
     let p = this.clips.get(file);
     if (!p) {
       p = synth.synth(text, this.deps.profile).then((r) => {
@@ -263,13 +280,63 @@ export class VoiceService {
   }
 
   transcribe(audio: Blob, ext: string) {
-    if (!this.deps.recognizer)
+    if (!this.deps.recognizer || !this.canHear())
       return Promise.resolve({
         ok: false as const,
-        reason: "no speech-to-text configured on the host",
+        reason: this.deps.recognizer
+          ? "no OpenAI key on the host, so it can't write replies down (add one in Settings)"
+          : "no speech-to-text configured on the host",
         transient: false,
       });
     return this.deps.recognizer.transcribe(audio, ext);
+  }
+
+  // ---- host speech: the key ----------------------------------------------------------------------------------
+  speechView(): SpeechView {
+    return {
+      tts: this.canSpeak(),
+      stt: this.canHear(),
+      key: this.deps.speechKey?.status() ?? null,
+    };
+  }
+
+  async saveKey(
+    key: string,
+  ): Promise<{ ok: true; speech: SpeechView } | { ok: false; reason: string }> {
+    const store = this.deps.speechKey;
+    if (!store) return { ok: false, reason: "This viewer has no key store." };
+    const r = await store.save(key);
+    if (!r.ok) return r;
+    this.log(`voice: OpenAI key saved (…${r.status.hint})`);
+    return this.speechChanged();
+  }
+
+  clearKey(): { ok: true; speech: SpeechView } | { ok: false; reason: string } {
+    const store = this.deps.speechKey;
+    if (!store) return { ok: false, reason: "This viewer has no key store." };
+    const r = store.clear();
+    if (!r.ok) return r;
+    this.log("voice: OpenAI key removed");
+    return this.speechChanged();
+  }
+
+  private speechChanged() {
+    const speech = this.speechView();
+    this.broadcast("speech", speech);
+    return { ok: true as const, speech };
+  }
+
+  private keyHeld(): boolean {
+    return this.deps.speechKey ? this.deps.speechKey.status().configured : true;
+  }
+
+  private canSpeak(): boolean {
+    const synth = this.deps.synth;
+    return !!synth && (synth.ready?.() ?? true);
+  }
+
+  private canHear(): boolean {
+    return !!this.deps.recognizer && this.keyHeld();
   }
 
   // ---- in: replies through the input port --------------------------------------------------------------------
@@ -417,6 +484,7 @@ export class VoiceService {
           client: id,
           settings: this.settings,
           history: this.linkHistory(),
+          speech: this.speechView(),
           ...this.linkView(),
           now: Date.now(),
         });
