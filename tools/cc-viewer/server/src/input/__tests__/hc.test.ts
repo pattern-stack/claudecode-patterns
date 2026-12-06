@@ -217,8 +217,23 @@ describe("searching every core", () => {
     const server = createServer().listen(path.join(root, "up", "up.sock"));
     await once(server, "listening");
     const { run } = fakeHc();
-    expect((await runningCores(root, () => run)).map((c) => c.name)).toEqual(["up"]);
+    expect((await runningCores(root, () => run, path.join(root, "none"))).map((c) => c.name)).toEqual(["up"]);
     server.close();
     rmSync(root, { recursive: true, force: true });
+  });
+
+  test("an older core's socket in the runtime folder counts too, once per name", async () => {
+    const root = mkdtempSync("/tmp/cores-");
+    const legacy = mkdtempSync("/tmp/cores-run-");
+    mkdirSync(path.join(root, "new"));
+    const a = createServer().listen(path.join(root, "new", "new.sock"));
+    const b = createServer().listen(path.join(legacy, "default.sock"));
+    const c = createServer().listen(path.join(legacy, "new.sock"));
+    writeFileSync(path.join(legacy, "gone.sock"), "");
+    await Promise.all([once(a, "listening"), once(b, "listening"), once(c, "listening")]);
+    const { run } = fakeHc();
+    expect((await runningCores(root, () => run, legacy)).map((x) => x.name)).toEqual(["default", "new"]);
+    for (const s of [a, b, c]) s.close();
+    for (const d of [root, legacy]) rmSync(d, { recursive: true, force: true });
   });
 });

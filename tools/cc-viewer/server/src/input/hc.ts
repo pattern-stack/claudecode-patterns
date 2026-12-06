@@ -76,24 +76,36 @@ const answers = (socket: string) =>
     s.once("error", () => end(false));
   });
 
-/** The cores running on this machine: `<state>/herdr-core/<name>/<name>.sock` that accept a connection. */
+/**
+ * The cores running on this machine: `<state>/herdr-core/<name>/<name>.sock` that accept a connection. Older herdr-core
+ * (0.1.x) keeps its socket at `$XDG_RUNTIME_DIR/herdr-core/<name>.sock` instead, so that folder is searched too.
+ */
 export async function runningCores(
   root = path.join(
     process.env.XDG_STATE_HOME ?? path.join(homedir(), ".local", "state"),
     "herdr-core",
   ),
   make: (name: string) => HcRun = spawnHc,
+  legacyRoot: string | undefined = process.env.XDG_RUNTIME_DIR
+    ? path.join(process.env.XDG_RUNTIME_DIR, "herdr-core")
+    : undefined,
 ): Promise<HcCore[]> {
-  let names: string[];
+  const sockets = new Map<string, string[]>();
+  const add = (name: string, socket: string) => sockets.set(name, [...(sockets.get(name) ?? []), socket]);
   try {
-    names = readdirSync(root, { withFileTypes: true })
-      .filter((d) => d.isDirectory())
-      .map((d) => d.name)
-      .sort();
-  } catch {
-    return [];
-  }
-  const up = await Promise.all(names.map((n) => answers(path.join(root, n, `${n}.sock`))));
+    for (const d of readdirSync(root, { withFileTypes: true }))
+      if (d.isDirectory()) add(d.name, path.join(root, d.name, `${d.name}.sock`));
+  } catch {}
+  if (legacyRoot)
+    try {
+      for (const d of readdirSync(legacyRoot, { withFileTypes: true }))
+        if (!d.isDirectory() && d.name.endsWith(".sock"))
+          add(d.name.slice(0, -".sock".length), path.join(legacyRoot, d.name));
+    } catch {}
+  const names = [...sockets.keys()].sort();
+  const up = await Promise.all(
+    names.map(async (n) => (await Promise.all((sockets.get(n) ?? []).map(answers))).some(Boolean)),
+  );
   return names.filter((_, i) => up[i]).map((name) => ({ name, run: make(name) }));
 }
 
